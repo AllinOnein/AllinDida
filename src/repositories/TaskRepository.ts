@@ -124,11 +124,14 @@ export class TaskRepository {
 					task.repeatFrom = existingTask.task.repeatFrom;
 				}
 
-				// Update existing
+				// Update existing. A task that is active again must not keep its
+				// old soft-delete tombstone (e.g. tasks moved between files used to
+				// stay `deleted: true` and were later offered for deletion).
 				await db.tasks.update(existingTask.localId, {
 					task: task,
 					updatedAt: now,
 					lastModifiedByDeviceId: currentDeviceId,
+					deleted: task.deleted === 1,
 					...(filepath && { file: filepath, lastVaultSync: now })
 				});
 			} else {
@@ -140,6 +143,7 @@ export class TaskRepository {
 					updatedAt: now,
 					file: filepath || "",
 					source: "obsidian",
+					deleted: task.deleted === 1,
 					lastVaultSync: filepath ? now : undefined,
 					lastModifiedByDeviceId: currentDeviceId
 				};
@@ -158,9 +162,12 @@ export class TaskRepository {
 		try {
 			const localTask = await db.tasks.where("taskId").equals(taskId).first();
 			if (localTask) {
-				// Mark as deleted rather than hard delete (tombstone pattern)
+				// Mark as deleted rather than hard delete (tombstone pattern).
+				// Clear `file` so the removed task isn't repeatedly offered for
+				// deletion from its old vault file on future syncs.
 				await db.tasks.update(localTask.localId, {
 					deleted: true,
+					file: "",
 					updatedAt: Date.now()
 				});
 			}
@@ -180,6 +187,7 @@ export class TaskRepository {
 				localId: lt.localId,
 				changes: {
 					deleted: true,
+					file: "",
 					updatedAt: Date.now()
 				}
 			}));

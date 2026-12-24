@@ -1,22 +1,18 @@
 export function isValid(variable: unknown) {
-	// log.debug(`${variable} is ${typeof variable}`)
-	let retValue: boolean;
-	if (variable != null && variable !== 'undefined') {
-		if (Array.isArray(variable) && variable.length > 0) {
-			retValue = true;
-		} else {
-			// log.debug(typeof variable)
-			if (typeof variable == 'string') {
-				retValue = variable.length > 0;
-			} else if (typeof variable == 'object') {
-				// log.debug(Object.keys(variable))
-				retValue = Object.keys(variable).length !== 0;
-			}
-		}
-		retValue = true;
-	} else {
-		retValue = false;
+	if (variable == null || variable === 'undefined') {
+		return false;
 	}
-	// log.debug(`is valid: ${retValue}`)
-	return retValue;
+	if (Array.isArray(variable)) {
+		return variable.length > 0;
+	}
+	if (typeof variable === 'string') {
+		return variable.length > 0;
+	}
+	if (typeof variable === 'number') {
+		return Number.isFinite(variable);
+	}
+	if (typeof variable === 'object') {
+		return Object.keys(variable).length !== 0;
+	}
+	return true;
 }

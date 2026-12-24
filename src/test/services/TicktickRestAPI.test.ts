@@ -129,3 +129,60 @@ describe('TickTickRestAPI.createTask', () => {
 		expect(result.reminders).toEqual([{ id: 'r1', trigger: 'TRIGGER:PT0S' }]);
 	});
 });
+
+describe('TickTickRestAPI.updateTask', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	function makeUpdateApi(api: Record<string, unknown>) {
+		const plugin = {
+			dateMan: { addDateHolderToTask: vi.fn() },
+			saveSettings: vi.fn(),
+		};
+		const rest = new TickTickRestAPI({} as never, plugin as never, api as never);
+		return { rest, plugin };
+	}
+
+	it('throws when the batch response reports a per-task error in id2error', async () => {
+		const api = {
+			updateTask: vi.fn().mockResolvedValue({ id2error: { 'local-id': 'rejected' } }),
+			getTask: vi.fn(),
+		};
+		const { rest } = makeUpdateApi(api);
+
+		await expect(rest.updateTask(makeTask())).rejects.toThrow(/Error updating task/);
+		expect(api.getTask).not.toHaveBeenCalled();
+	});
+
+	it('throws when the API returns no update result', async () => {
+		const api = {
+			updateTask: vi.fn().mockResolvedValue(undefined),
+			getTask: vi.fn(),
+			lastError: { statusCode: 500, errorMessage: 'server exploded' },
+		};
+		const { rest } = makeUpdateApi(api);
+
+		await expect(rest.updateTask(makeTask())).rejects.toThrow(/Error updating task/);
+		expect(api.getTask).not.toHaveBeenCalled();
+	});
+
+	it('returns the refetched server task while preserving local-only fields', async () => {
+		const server = { ...makeTask(), title: 'Server Title', modifiedTime: '2026-01-01T00:00:00.000+0000' };
+		const api = {
+			updateTask: vi.fn().mockResolvedValue({ id2error: {} }),
+			getTask: vi.fn().mockResolvedValue(server),
+		};
+		const { rest } = makeUpdateApi(api);
+		const input = makeTask({
+			lineHash: 'local-hash',
+			dateHolder: { isAllDay: true } as never,
+		});
+
+		const result = await rest.updateTask(input);
+
+		expect(result.title).toBe('Server Title');
+		expect(result.lineHash).toBe('local-hash');
+		expect(result.dateHolder).toBe(input.dateHolder);
+	});
+});

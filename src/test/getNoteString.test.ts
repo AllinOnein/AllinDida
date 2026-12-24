@@ -50,4 +50,24 @@ describe('TaskParser.getNoteString', () => {
     // Should remove first and last delimiter lines and also remove the [link](...) line with the task id
     expect(res).toBe(['alpha', 'beta'].join('\n'));
   });
+
+  it('keeps identical first and last note lines when no delimiter is configured', () => {
+    ((getSettings as unknown as () => Record<string, string>)()).noteDelimiter = '';
+
+    const parser = new TaskParser({} as unknown, {} as unknown);
+    const taskRecord: ITaskRecord = {
+      task: '- [ ] example #ticktick  %%[ticktick_id:: abc]%%',
+      parentId: '',
+      hasDelimiter: false,
+      taskLines: [
+        '  repeated note line',
+        '  middle line',
+        '  repeated note line',
+      ],
+    };
+
+    expect(parser.getNoteString(taskRecord, 'abc')).toBe(
+      ['repeated note line', 'middle line', 'repeated note line'].join('\n')
+    );
+  });
 });

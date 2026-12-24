@@ -3,9 +3,10 @@
  * Extracts event handling logic from main.ts
  */
 
-import { App, Editor, type MarkdownFileInfo, MarkdownView, TFolder } from 'obsidian';
+import { App, Editor, type MarkdownFileInfo, MarkdownView, TFile, TFolder } from 'obsidian';
 import type TickTickSync from '@/main';
 import { getSettings } from '@/settings';
+import { deleteFile, getFile } from '@/db/files';
 import log from '@/utils/logger';
 
 export class EventHandlerService {
@@ -137,13 +138,18 @@ export class EventHandlerService {
 		// Create event - ensure new files are registered in metadata
 		this.plugin.registerEvent(
 			this.app.vault.on('create', async (file) => {
-				if (file instanceof TFolder || !getSettings().token) {
+				if (!(file instanceof TFile) || !getSettings().token) {
 					return;
 				}
 
-				// Register the file in metadata so it can be scanned for tasks
+				// Register the file in metadata (including project association and
+				// location-conflict handling) so it can be scanned for tasks.
 				if (this.plugin.fileOperation.isMarkdownFile(file.name)) {
-					await this.plugin.fileMetadataService?.getFileMetadata(file.path);
+					try {
+						await this.plugin.service.registerVaultFile(file);
+					} catch (error) {
+						log.error('Error registering new file:', error);
+					}
 				} else {
 					log.debug('non markdown file detected.', file.name);
 				}
@@ -157,8 +163,13 @@ export class EventHandlerService {
 					return;
 				}
 
+				this.plugin.lastLines.delete(file.path);
 				const updated = await this.plugin.service.deletedFileCheck(file.path);
 				if (updated) {
+					await this.plugin.saveSettings();
+				} else if (await getFile(file.path)) {
+					// File without tasks still had a metadata record; drop it.
+					await deleteFile(file.path);
 					await this.plugin.saveSettings();
 				}
 			})
@@ -171,8 +182,13 @@ export class EventHandlerService {
 					return;
 				}
 
+				this.plugin.lastLines.delete(oldPath);
 				const updated = await this.plugin.service.renamedFileCheck(file.path, oldPath);
 				if (updated) {
+					await this.plugin.saveSettings();
+				} else if (await getFile(oldPath)) {
+					// Registered file with no tasks/project association.
+					await this.plugin.fileMetadataService?.updateFilePath(oldPath, file.path);
 					await this.plugin.saveSettings();
 				}
 			})

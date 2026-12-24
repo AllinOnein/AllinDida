@@ -157,9 +157,12 @@ export class BackupService {
 	async pruneOldBackups(folder: string, retention: number): Promise<number> {
 		const keep = Number.isFinite(retention) ? Math.max(1, Math.floor(retention)) : 3;
 
+		// Normalize both sides so root parents reported as '/' or '' both
+		// match an unconfigured/root backup folder.
+		const normalizedFolder = normalizeBackupFolder(folder);
 		const candidates = this.app.vault.getFiles()
 			.filter(file => isBackupFileName(file.name))
-			.filter(file => (file.parent?.path ?? '') === (folder || '/'))
+			.filter(file => normalizeBackupFolder(file.parent?.path ?? '') === normalizedFolder)
 			.sort((a, b) => b.name.localeCompare(a.name)); // newest first
 
 		const stale = candidates.slice(keep);

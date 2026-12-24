@@ -30,9 +30,9 @@ export class ProjectSyncService {
 				id: getSettings().inboxID,
 				name: getSettings().inboxName
 			} as IProject;
-			projects.push(inboxProject);
+			const allProjects = [...projects, inboxProject];
 
-			const duplicates = projects.reduce((acc, obj, index, arr) => {
+			const duplicates = allProjects.reduce((acc, obj, index, arr) => {
 				const duplicateIndex = arr.findIndex(item => item.name === obj.name && item.id !== obj.id);
 				if (duplicateIndex !== -1 && !acc.includes(obj)) {
 					acc.push(obj);
@@ -47,11 +47,11 @@ export class ProjectSyncService {
 				return false;
 			}
 
-			for (const project of projects) {
+			for (const project of allProjects) {
 				await this.checkProjectRename(project.id, project.name, project)
 			}
 
-			const localProjects = projects.map(p => ({ id: p.id, project: p }));
+			const localProjects = allProjects.map(p => ({ id: p.id, project: p }));
 			await db.projects.bulkPut(localProjects);
 
 			return true;
@@ -62,9 +62,28 @@ export class ProjectSyncService {
 		return false;
 	}
 
+	private async ensureFolderExists(folderPath: string): Promise<void> {
+		const parts = folderPath.split('/').filter(Boolean);
+		let current = '';
+		for (const part of parts) {
+			current = current ? `${current}/${part}` : part;
+			const existing = this.app.vault.getAbstractFileByPath(current);
+			if (!existing) {
+				log.debug(`Creating folder: ${current}`);
+				try {
+					await this.app.vault.createFolder(current);
+				} catch (error) {
+					if (!(error as Error).message?.includes('Folder already exists')) {
+						throw error;
+					}
+				}
+			} else if (!(existing instanceof TFolder)) {
+				throw new Error(`Path conflict: ${current} exists and is not a folder`);
+			}
+		}
+	}
+
 	async checkProjectRename(ttProjectId: string, ttProjectName: string, ttProject?: IProject): Promise<void> {
-		const fileMetadatas = await this.plugin.fileMetadataService.getAllFileMetadata();
-		if (!fileMetadatas) return;
 		const projects = await getAllProjects();
 
 		const project = projects.find(p => p.id === ttProjectId);
@@ -109,19 +128,7 @@ export class ProjectSyncService {
 
 					const parentPath = normalizedPath.includes('/') ? normalizedPath.substring(0, normalizedPath.lastIndexOf('/')) : '';
 					if (parentPath) {
-						const parts = parentPath.split('/').filter(Boolean);
-						let current = '';
-						for (const part of parts) {
-							current = current ? `${current}/${part}` : part;
-							const folder = this.app.vault.getAbstractFileByPath(current);
-							if (!folder) {
-								log.debug(`Creating folder: ${current}`);
-								await this.app.vault.createFolder(current);
-							} else if (!(folder instanceof TFolder)) {
-								log.error(`Path conflict: ${current} exists and is not a folder`);
-								return;
-							}
-						}
+						await this.ensureFolderExists(parentPath);
 					}
 
 					const whoAdded = `${this.plugin.manifest.name} -- ${this.plugin.manifest.version}`;
@@ -138,8 +145,8 @@ export class ProjectSyncService {
 
 			return;
 		}
-		if (project && project.name !== ttProjectName) {
-			log.debug(`Project Name Changed from ${project?.name} to ${ttProjectName}`)
+		if (project && (project.name !== ttProjectName || (ttProject && project.groupId !== ttProject.groupId))) {
+			log.debug(`Project changed from ${project?.name} to ${ttProjectName}`)
 
 			const files = await getAllFiles();
 			const currentFile = files.find(f => f.defaultProjectId === ttProjectId);
@@ -173,6 +180,16 @@ export class ProjectSyncService {
 				const vaultFile = this.app.vault.getAbstractFileByPath(currentFilePath);
 				if (vaultFile && vaultFile instanceof TFile) {
 					log.debug(`Renaming ${currentFilePath} to ${newFilePath}`);
+					const targetFolder = newFilePath.includes('/')
+						? newFilePath.substring(0, newFilePath.lastIndexOf('/'))
+						: '';
+					if (targetFolder) {
+						if (this.folderSyncService) {
+							await this.folderSyncService.ensureFolderExists(targetFolder);
+						} else {
+							await this.ensureFolderExists(targetFolder);
+						}
+					}
 					await this.app.vault.rename(vaultFile, newFilePath);
 					log.debug(`Updating file path in database from ${currentFilePath} to ${newFilePath}`);
 					await this.plugin.fileMetadataService.updateFilePath(currentFilePath, newFilePath);

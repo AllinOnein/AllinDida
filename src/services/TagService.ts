@@ -82,9 +82,13 @@ export class TagService {
 	async addTag(name: string, label: string, parent: string | null = null): Promise<void> {
 		this.nameToLabel.set(name, label);
 		this.nameToParent.set(name, parent);
-		const key = this.normalize(label);
-		if (!this.labelLookup.has(key)) {
-			this.labelLookup.set(key, name);
+		const labelKey = this.normalize(label);
+		if (!this.labelLookup.has(labelKey)) {
+			this.labelLookup.set(labelKey, name);
+		}
+		const nameKey = this.normalize(name);
+		if (!this.labelLookup.has(nameKey)) {
+			this.labelLookup.set(nameKey, name);
 		}
 		try {
 			await db.tags.put({ name, tag: { name, label, parent, sortOrder: 0, sortType: '', color: '', etag: '' } });
@@ -104,9 +108,13 @@ export class TagService {
 		for (const tag of tags) {
 			this.nameToLabel.set(tag.name, tag.label);
 			this.nameToParent.set(tag.name, tag.parent ?? null);
-			const key = this.normalize(tag.label);
-			if (!this.labelLookup.has(key)) {
-				this.labelLookup.set(key, tag.name);
+			const labelKey = this.normalize(tag.label);
+			if (!this.labelLookup.has(labelKey)) {
+				this.labelLookup.set(labelKey, tag.name);
+			}
+			const nameKey = this.normalize(tag.name);
+			if (!this.labelLookup.has(nameKey)) {
+				this.labelLookup.set(nameKey, tag.name);
 			}
 		}
 	}

@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { resetTasks } from '@/ui/settings/utils/ResetSynchronization';
+	import type TickTickSync from '@/main';
 	import { t } from '@/i18n';
 	export let isWorking: boolean;
 	export let resetTasksText: string;
-	export let plugin;
+	export let plugin: TickTickSync;
 	export let setIsWorking: (val: boolean) => void;
 
 	let showResetModal = false;

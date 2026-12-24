@@ -220,6 +220,42 @@ describe('TaskRepository', () => {
 			);
 		});
 
+		it('clears the soft-delete tombstone when a task becomes active again', async () => {
+			const existingTask: LocalTask = {
+				localId: 'local123',
+				taskId: 'task123',
+				task: { id: 'task123', title: 'Old Title' } as ITask,
+				updatedAt: 1,
+				file: '',
+				source: 'obsidian',
+				deleted: true,
+			};
+			const updatedTask = {
+				id: 'task123',
+				title: 'Moved task',
+				projectId: 'project1',
+				deleted: 0,
+			} as ITask;
+
+			(db.tasks.where as unknown as Mock).mockReturnValue({
+				equals: vi.fn().mockReturnValue({
+					first: vi.fn().mockResolvedValue(existingTask),
+				}),
+			});
+			(db.tasks.update as unknown as Mock).mockResolvedValue(1);
+
+			await repository.upsertTask(updatedTask, 'New.md', 12345);
+
+			expect((db.tasks as unknown as Record<string, Mock>).update).toHaveBeenCalledWith(
+				'local123',
+				expect.objectContaining({
+					deleted: false,
+					file: 'New.md',
+					lastVaultSync: 12345,
+				})
+			);
+		});
+
 		it('should create new task if not exists', async () => {
 			const newTask: ITask = {
 				id: 'task123',
@@ -274,6 +310,7 @@ describe('TaskRepository', () => {
 				'local123',
 				expect.objectContaining({
 					deleted: true,
+					file: '',
 				})
 			);
 		});

@@ -8,7 +8,7 @@ import { t } from '@/i18n';
 export class FoundDuplicateListsModal extends Modal {
 	message: string;
 	projects: IProject[] = [];
-	result!: boolean;
+	result: boolean = false;
 	onSubmit: (result: boolean) => void;
 	resolvePromise!: (value: (PromiseLike<boolean> | boolean)) => void;
 	private plugin: TickTickSync;
@@ -76,9 +76,9 @@ export class FoundDuplicateListsModal extends Modal {
 	}
 
 	public showModal(): Promise<boolean> {
-		this.open();
-		return new Promise(
-			(resolve) => (this.resolvePromise = resolve)
-		);
+		return new Promise(resolve => {
+			this.resolvePromise = resolve;
+			this.open();
+		});
 	}
 }

@@ -9,6 +9,13 @@ export interface ITaskRecord {
 	task: string;
 	taskLines: string[];
 	parentId?: string;
+	/**
+	 * True when NewFileMap wrapped `taskLines` with the configured note
+	 * delimiter. Lets TaskParser.getNoteString strip those boundary lines
+	 * without guessing (which would drop identical first/last note lines when
+	 * no delimiter is configured).
+	 */
+	hasDelimiter?: boolean;
 }
 
 export interface ITaskItemRecord {
@@ -527,6 +534,7 @@ export class NewFileMap {
 						}
 					}
 					taskRecord.taskLines = taskLines;
+					taskRecord.hasDelimiter = true;
 					return taskRecord;
 				}
 			}
@@ -544,6 +552,7 @@ export class NewFileMap {
 				taskLines.push(notePrefix + cfgDelim);
 				taskLines.push(...collected);
 				taskLines.push(notePrefix + cfgDelim);
+				taskRecord.hasDelimiter = true;
 			}
 		} else {
 			for (; i < this.fileLines.length; i++) {

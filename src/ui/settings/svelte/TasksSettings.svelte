@@ -2,7 +2,7 @@
 	import { settingsStore } from '@/ui/settings/settingsstore';
 	import { updateSettings } from '@/settings';
 	import type TickTickSync from '@/main';
-	import { LINK_BEHAVIOR, LINK_VISIBILITY } from '@/ui/settings/svelte/constants.svelte.js';
+	import { LINK_BEHAVIOR, LINK_VISIBILITY } from '@/ui/settings/svelte/constants';
 	import './SettingsStyles.css';
 	import ResetTasksControl from '@/ui/settings/svelte/ResetTasksControl.svelte';
 
@@ -137,7 +137,7 @@
 		tabindex="0"
 		on:click={modalWorking ? undefined : closeKeepFoldersModal}
 		on:keydown={(e) => { if (!modalWorking && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); closeKeepFoldersModal(); } }}
-		aria-label="Close"
+		aria-label={t('common.close')}
 		style={modalWorking ? 'cursor: wait;' : ''}
 	></div>
 	<div
@@ -204,7 +204,7 @@
 			<div class="setting-item-control">
 				<select
 					class="dropdown"
-					id="sync-project"
+					id="task-link-in-obsidian"
 					bind:value={taskLinksInObsidian}
 					on:change={(e: Event) => handleObsidianTaskLinkChange((e.target as HTMLSelectElement).value)}
 				>
@@ -226,7 +226,7 @@
 			<div class="setting-item-control">
 				<select
 					class="dropdown"
-					id="sync-project"
+					id="task-link-in-ticktick"
 					bind:value={fileLinksInTickTick}
 					on:change={(e: Event) => handleTickTickTaskLinkChange((e.target as HTMLSelectElement).value)}
 				>

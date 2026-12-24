@@ -4,6 +4,30 @@
 
 ## Notable Changes
 
+### 2.1.1 → 2.2.0 — Reliability & Sync Fixes { #2.2.0 }
+
+- **New tasks stay in the file where they were created** — creating a task in a project note no longer duplicates it into the default `Inbox.md` when a secondary TickTick call fails or the file mapping is missing. Task IDs are written back and their file association saved first, and sync fallbacks look for the task in the vault or its source-file link before using the project default file
+- **Safer sync and conflict handling** — remote API failures no longer change local completion, deletion, or update state early; conflicts won by local edits are pushed back reliably; moving or deleting tasks keeps both vault files and TickTick consistent
+- **Project, parser, and UI fixes** — project renames and group migrations preserve task associations, folder synchronization and metadata updates are more resilient, and date/DST handling, reminders, database initialization, settings UI, modals, and backup cleanup received edge-case fixes
+- **Safer duplicate-task cleanup** — the duplicate task dialog keeps the every-task-has-an-instance guard, blocks double execution, handles failures, and settles correctly when dismissed
+
+### 2.1.0 → 2.1.1 — Renamed to AllinDida { #2.1.1 }
+
+- **Renamed to AllinDida** so it can coexist with the official plugin
+- **New plugin ID** — `allindida` instead of `tickticksync`, so this build installs side by side with the official TickTickSync instead of clashing with it
+- **Plugin identity** — shows up as AllinDida in the plugin list, status bar and ribbon
+- Note: settings and sync cache are not shared with the official plugin. After switching, log in again and let the first full sync complete.
+
+### 2.0.15 → 2.1.0 — Chinese Localization, Quieter Backups & Lighter Startup { #2.1.0 }
+
+- **Chinese localization**, quieter backups, and a lighter startup
+- **Full Chinese UI** — every dialog, notice, command and setting follows your Obsidian language
+- **Startup backups are opt-in** — the extra CSV dump no longer appears in your vault on every launch, and existing backups are pruned to a configurable count
+- **Fewer `data.json` rewrites** — settings are only written when they actually change, which stops constant uploads in OneDrive/Dropbox-synced vaults
+- **Startup sync is incremental** after the first run instead of re-downloading every task
+- **Fixed crashes** in the folder-reorganization path and in the folder picker
+- **Backups are written by one implementation** — the duplicated copy was removed
+
 ### 2.0.10 → 2.0.15 — Sync, Reminder & Tag Fixes { #2.0.15 }
 
 - **Missing project files are re-created on sync** instead of their tasks being deleted (#386)

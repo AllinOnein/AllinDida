@@ -136,27 +136,72 @@ export default class TickTickSync extends Plugin {
 				return;
 			}
 
-			const poll = () => {
+			let settled = false;
+			let pollTimeout: number | undefined;
+			let eventRef: unknown;
+			let listenerRegistered = false;
+			let statusListener: () => void;
+
+			const cleanup = () => {
+				if (pollTimeout !== undefined) {
+					window.clearTimeout(pollTimeout);
+					pollTimeout = undefined;
+				}
+				if (listenerRegistered) {
+					try {
+						const service = syncService as {
+							offref?: (ref: unknown) => void;
+							off?: (event: string, handler: () => void) => void;
+							removeListener?: (event: string, handler: () => void) => void;
+						};
+						if (eventRef !== undefined && typeof service.offref === 'function') {
+							service.offref(eventRef);
+						} else if (typeof service.off === 'function') {
+							service.off('status-change', statusListener);
+						} else if (typeof service.removeListener === 'function') {
+							service.removeListener('status-change', statusListener);
+						}
+					} catch {
+						// The sync service may already be torn down.
+					}
+					listenerRegistered = false;
+				}
+			};
+
+			const finish = (message: string) => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				log.debug(message);
+				resolve();
+			};
+
+			statusListener = () => {
 				if (!isSyncing()) {
-					log.debug('Obsidian Sync finished, proceeding.');
-					resolve();
+					finish('Obsidian Sync finished, proceeding.');
+				}
+			};
+
+			const poll = () => {
+				if (settled) return;
+				if (!isSyncing()) {
+					finish('Obsidian Sync finished, proceeding.');
 					return;
 				}
-				window.setTimeout(poll, 500);
+				pollTimeout = window.setTimeout(poll, 500);
 			};
-			poll();
 
 			try {
 				if (typeof syncService.on === 'function') {
-					syncService.on('status-change', () => {
-						if (!isSyncing()) {
-							resolve();
-						}
-					});
+					// Keep the returned ref so the listener is removed once idle;
+					// otherwise every sync cycle leaked another listener.
+					eventRef = syncService.on('status-change', statusListener);
+					listenerRegistered = true;
 				}
 			} catch {
 				// event listener not available, polling alone is fine
 			}
+			poll();
 		});
 	}
 
@@ -208,11 +253,19 @@ export default class TickTickSync extends Plugin {
 				log.error('Failed to migrate data:', error);
 				return false; // Returning false indicates that the setting loading failed
 			}
-			if (data?.TickTickTasksData) {
-				// Old data migration is handled by initDB
-			}
+			// Legacy data.json blobs (tasks/projects/files) must survive on disk
+			// until initDB() has copied them into Dexie. Keep them in the payload
+			// and defer the version bump until that migration has completed.
+			this.pendingDataMigration = this.hasLegacyDbData(data);
 			const settings = Object.assign({}, DEFAULT_SETTINGS, data);
 			updateSettings(settings);
+			if (!this.pendingDataMigration && ((!data.version) || isOlder(data.version as string, this.manifest.version))) {
+				// Bump only after updateSettings: saveSettings() reads getSettings(),
+				// so saving earlier would persist DEFAULT_SETTINGS and wipe the
+				// user's credentials and preferences.
+				updateSettings({ version: this.manifest.version });
+				await this.saveSettings();
+			}
 		} catch (error) {
 			log.error('Failed to load data:( ' + String(error) + ')');
 			return false; // Returning false indicates that the setting loading failed
@@ -224,6 +277,51 @@ export default class TickTickSync extends Plugin {
 	private lastSavedSettingsJson?: string;
 	/** Serializes `saveSettings` calls so writes cannot interleave. */
 	private saveSettingsChain: Promise<void> = Promise.resolve();
+	/**
+	 * True while legacy data.json blobs still have to be copied into Dexie.
+	 * While set, buildSettingsPayload keeps those fields so a crash or offline
+	 * startup cannot delete the only copy of the user's tasks.
+	 */
+	private pendingDataMigration = false;
+
+	/** Whether `data` still carries legacy DB blobs that initDB() must import. */
+	private hasLegacyDbData(data: Record<string, unknown>): boolean {
+		if (data.TickTickTasksData || data.fileMetadata) {
+			return true;
+		}
+		const migrated = data.__migratedDBData as Partial<{
+			tasks: unknown[];
+			projects: unknown[];
+			projectGroups: unknown[];
+			files: unknown[];
+		}> | undefined;
+		if (!migrated) return false;
+		return ['tasks', 'projects', 'projectGroups', 'files'].some(
+			key => Array.isArray(migrated[key as keyof typeof migrated]) && (migrated[key as keyof typeof migrated] as unknown[]).length > 0
+		);
+	}
+
+	/**
+	 * Finish the legacy data.json -> Dexie migration after initDB() succeeded.
+	 * Strips the legacy blobs from memory and bumps the persisted version so the
+	 * migration is not repeated (and the old blobs do not linger in data.json).
+	 */
+	private async finalizePendingDataMigration(): Promise<void> {
+		const inMemory = getSettings() as unknown as Record<string, unknown>;
+		if (!this.pendingDataMigration) {
+			if (!inMemory.version || isOlder(inMemory.version as string, this.manifest.version)) {
+				updateSettings({ version: this.manifest.version });
+				await this.saveSettings();
+			}
+			return;
+		}
+		delete inMemory.__migratedDBData;
+		delete inMemory.TickTickTasksData;
+		delete inMemory.fileMetadata;
+		this.pendingDataMigration = false;
+		updateSettings({ version: this.manifest.version });
+		await this.saveSettings();
+	}
 
 	/**
 	 * Build the exact object that gets persisted to `data.json`.
@@ -237,9 +335,11 @@ export default class TickTickSync extends Plugin {
 			return null;
 		}
 		const payload = { ...inMemorySettings } as Record<string, unknown>;
-		delete payload.fileMetadata;
-		delete payload.TickTickTasksData;
-		delete payload.__migratedDBData;
+		if (!this.pendingDataMigration) {
+			delete payload.fileMetadata;
+			delete payload.TickTickTasksData;
+			delete payload.__migratedDBData;
+		}
 		return payload;
 	}
 
@@ -306,6 +406,9 @@ export default class TickTickSync extends Plugin {
 
 		// Load Dexie first as it's the source of truth
 		await initDB();
+		// Legacy data.json blobs are now safely imported into Dexie; it is safe
+		// to bump the stored version and strip them from data.json.
+		await this.finalizePendingDataMigration();
 
 		// Read the sync meta before the first synchronization so the startup
 		// sync can run incrementally once this vault has synced before.
@@ -370,34 +473,34 @@ export default class TickTickSync extends Plugin {
 
 		const cursor = markDownView?.editor.getCursor();
 		const line = cursor?.line;
-		//const lineText = view.editor.getLine(line)
-		//log.debug(line)
-		//const fileName = view.file?.name
-		const file = markDownView?.app.workspace.activeEditor?.file;
-		const fileName = file?.name;
+		const file = markDownView?.app.workspace.activeEditor?.file ?? markDownView?.file;
 		const filepath = file?.path;
 
-		if (typeof this.lastLines === 'undefined' || typeof this.lastLines.get(fileName as string) === 'undefined') {
-			this.lastLines.set(fileName as string, line);
+		if (typeof this.lastLines === 'undefined' || !filepath || line === undefined) {
 			return false;
 		}
 
-		//log.debug(`filename is ${fileName}`)
-		if (this.lastLines.has(fileName as string) && line !== this.lastLines.get(fileName as string)) {
-			const lastLine = this.lastLines.get(fileName as string);
-			// if (this.settings.debugMode) {
-			// 	log.debug('Line changed!', `current line is ${line}`, `last line is ${lastLine}`);
-			// }
+		// Key by full path: different folders can hold files with the same name,
+		// and sharing a key used to pass one file's cursor line to another file.
+		const lastLine = this.lastLines.get(filepath);
+		if (lastLine === undefined) {
+			this.lastLines.set(filepath, line);
+			return false;
+		}
 
+		if (line !== lastLine) {
 			//Perform the operation you want
-			const lastLineText = markDownView.editor.getLine(lastLine as number);
-			// log.debug(lastLineText)
+			const lastLineText = markDownView.editor.getLine(lastLine);
+			if (typeof lastLineText !== 'string') {
+				this.lastLines.set(filepath, line);
+				return false;
+			}
 			if (!(this.checkModuleClass())) {
 				return false;
 			}
-			this.lastLines.set(fileName as string, line);
+			this.lastLines.set(filepath, line);
 
-			return await this.service.lineModifiedTaskCheck(filepath as string, lastLineText, lastLine as number);
+			return await this.service.lineModifiedTaskCheck(filepath, lastLineText, lastLine);
 		} else {
 			//log.debug('Line not changed');
 		}
@@ -477,19 +580,23 @@ export default class TickTickSync extends Plugin {
 
 	}
 
-	async scheduledSynchronization(fullSync: boolean = false) {
+	async scheduledSynchronization(fullSync: boolean = false): Promise<boolean> {
 		if (!this.checkModuleClass()) {
-			return;
+			return false;
 		}
 
 		await this.waitForObsidianSync();
 
 		try {
-			await this.service.synchronization(fullSync);
-			await this.autoCleanupDeletedTasks();
+			const completed = await this.service.synchronization(fullSync);
+			if (completed) {
+				await this.autoCleanupDeletedTasks();
+			}
+			return completed;
 		} catch (error) {
 			log.error('An error occurred: ', error);
 			new Notice(t('startup.error', { message: String(error) }));
+			return false;
 		}
 	}
 
@@ -685,6 +792,9 @@ export default class TickTickSync extends Plugin {
 					new Notice(t('task.noActiveFile'));
 					return;
 				}
+				if (!this.ensureInitializedForCommand()) {
+					return;
+				}
 				const filepath = view.file.path;
 				new SetDefaultProjectForFileModal(this.app, this, filepath);
 			}
@@ -701,6 +811,7 @@ export default class TickTickSync extends Plugin {
 			id: 'tts-delete-permanent',
 			name: t('command.deletePermanent'),
 			callback: async () => {
+				if (!this.ensureInitializedForCommand()) return;
 				const deletedTasks = await this.taskRepository.getDeletedTasks();
 				if (deletedTasks.length === 0) {
 					new Notice(t('task.noDeletedFound'));
@@ -719,6 +830,7 @@ export default class TickTickSync extends Plugin {
 			id: 'tts-recover-tasks',
 			name: t('command.recoverTasks'),
 			callback: async () => {
+				if (!this.ensureInitializedForCommand()) return;
 				const deletedTasks = await this.taskRepository.getDeletedTasks();
 				if (deletedTasks.length === 0) {
 					new Notice(t('task.noDeletedFound'));
@@ -734,9 +846,28 @@ export default class TickTickSync extends Plugin {
 		this.statusBar = this.addStatusBarItem();
 	}
 
+	/**
+	 * Guard commands that need the repository/services initialized in
+	 * initializePlugin(). Before login (or if initialization failed) those
+	 * fields are undefined and command callbacks would throw.
+	 */
+	private ensureInitializedForCommand(): boolean {
+		if (!getSettings().token) {
+			new Notice(t('startup.pleaseLogin'));
+			return false;
+		}
+		if (!this.taskRepository || !this.fileTaskQueries) {
+			new Notice(t('startup.initFailed'));
+			return false;
+		}
+		return true;
+	}
+
 	private async synchronizeNow() {
-		await this.scheduledSynchronization();
-		new Notice(t('sync.completed'));
+		const completed = await this.scheduledSynchronization();
+		if (completed) {
+			new Notice(t('sync.completed'));
+		}
 	}
 
 	private registerEvents() {
@@ -806,25 +937,15 @@ export default class TickTickSync extends Plugin {
 			log.debug('Skipping LatestChangesModal - no notable changes');
 		}
 
-		//Update the version number. It will save me headaches later.
-
-		if ((!data.version) || (isOlder(data.version as string, this.manifest.version))) {
-			log.debug('Updating version number to ', this.manifest.version);
-			data.version = this.manifest.version;
-			await this.saveSettings();
-		}
+		//Version bumps happen in loadSettings/finalizePendingDataMigration, after
+		//migrated settings have been merged and the Dexie import has completed.
 
 		return data;
 	}
 
 	private async LatestChangesModal(notableChanges: string[][]) {
-		return await new Promise<boolean>(resolve => {
-			const myModal = new LatestChangesModal(this.app, notableChanges, (result) => {
-				resolve(result);
-			});
-			myModal.open();
-		});
-
+		const myModal = new LatestChangesModal(this.app, notableChanges, () => {});
+		return await myModal.showModal();
 	}
 	private dumpDB() {
 		let dbName = (getSettings().vaultName || '')  + "TickTickSync";

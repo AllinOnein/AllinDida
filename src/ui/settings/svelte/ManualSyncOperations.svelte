@@ -19,8 +19,13 @@
 			return;
 		}
 		try {
-			await plugin.scheduledSynchronization();
-			new Notice(t('sync.completed'));
+			// scheduledSynchronization reports failures itself and resolves to
+			// false; only claim success when the sync actually completed.
+			const completed = await plugin.scheduledSynchronization();
+			await plugin.saveSettings();
+			if (completed) {
+				new Notice(t('sync.completed'));
+			}
 		} catch (error) {
 			new Notice(t('sync.error', { message: String(error) }));
 		}

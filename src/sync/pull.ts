@@ -40,6 +40,7 @@ export async function pullFromTickTick(
 	const localMap = new Map(localTasks.map(lt => [lt.taskId, lt]));
 
 	const toPut: LocalTask[] = [];
+	const localWinners: LocalTask[] = [];
 
 	for (const rt of update) {
 		const remoteId = resolveTaskId(rt);
@@ -82,6 +83,9 @@ export async function pullFromTickTick(
 				localUpdatedAt: local?.updatedAt ? new Date(local.updatedAt).toLocaleString() : undefined,
 				remoteUpdatedAt: new Date(remoteUpdatedAt).toLocaleString()
 			});
+			if (winner === "local" && local && !localWinners.some(w => w.localId === local.localId)) {
+				localWinners.push(local);
+			}
 		}
 		toPut.push(resolved);
 		applied++;
@@ -93,6 +97,54 @@ export async function pullFromTickTick(
 			log.warn(`[TickTickSync] pull: deduplicated ${toPut.length - unique.length} duplicate tasks`);
 		}
 		await db.tasks.bulkPut(unique);
+	}
+
+	// When a local edit wins a conflict, write it back to TickTick.
+	// Advancing the checkpoint without doing so would leave the local and
+	// remote copies diverged forever (the remote change would never be
+	// re-fetched, and the vault file already matches the local cache).
+	let localPushFailed = false;
+	if (localWinners.length > 0 && typeof ticktickRestApi.updateTask === 'function') {
+		for (const localWinner of localWinners) {
+			try {
+				if (localWinner.deleted) {
+					const response = await ticktickRestApi.deleteTask(localWinner.taskId, localWinner.task.projectId);
+					if (!response) {
+						localPushFailed = true;
+						log.error(`Failed to push local deletion for conflicted task ${localWinner.taskId}`);
+						continue;
+					}
+					await db.tasks.put({
+						...localWinner,
+						updatedAt: Date.now(),
+						lastModifiedByDeviceId: meta.deviceId
+					});
+				} else {
+					const updated = await ticktickRestApi.updateTask(localWinner.task);
+					if (!updated) {
+						localPushFailed = true;
+						log.error(`Failed to push local version of conflicted task ${localWinner.taskId}`);
+						continue;
+					}
+					const parsedUpdatedAt = updated.modifiedTime
+						? new Date(updated.modifiedTime).getTime()
+						: NaN;
+					const pushedUpdatedAt = Number.isFinite(parsedUpdatedAt)
+						? parsedUpdatedAt
+						: Date.now();
+					await db.tasks.put({
+						...localWinner,
+						task: updated,
+						updatedAt: pushedUpdatedAt,
+						lastModifiedByDeviceId: meta.deviceId
+					});
+					logSyncEvent(meta.deviceId, "conflict:local-pushed", { taskId: localWinner.taskId });
+				}
+			} catch (error) {
+				localPushFailed = true;
+				log.error(`Failed to push local version of conflicted task ${localWinner.taskId}:`, error);
+			}
+		}
 	}
 
 	// 2️⃣ Handle deletions
@@ -115,18 +167,24 @@ export async function pullFromTickTick(
 			await db.tasks.bulkPut(toUpdateDeletion);
 		}
 	}
-	if (fullSync) {
-		await db.meta.update("sync", {
-			lastFullSync: ticktickRestApi.checkpoint
-		});
+	if (localPushFailed) {
+		// Keep the old checkpoint so the next sync retries the push instead of
+		// silently losing the local winner.
+		log.warn(`[TickTickSync] pull: local conflict push failed; checkpoint not advanced`);
 	} else {
-		await db.meta.update("sync", {
-			lastDeltaSync: ticktickRestApi.checkpoint
-		});
+		if (fullSync) {
+			await db.meta.update("sync", {
+				lastFullSync: ticktickRestApi.checkpoint
+			});
+		} else {
+			await db.meta.update("sync", {
+				lastDeltaSync: ticktickRestApi.checkpoint
+			});
+		}
+		// Persist checkpoint to data.json so it survives Dexie DB resets
+		updateSettings({ checkPoint: ticktickRestApi.checkpoint });
+		await ticktickRestApi.plugin.saveSettings();
 	}
-	// Persist checkpoint to data.json so it survives Dexie DB resets
-	updateSettings({ checkPoint: ticktickRestApi.checkpoint });
-	await ticktickRestApi.plugin.saveSettings();
 	logSyncEvent(meta.deviceId, "pull:complete", { applied });
 
 	return applied;

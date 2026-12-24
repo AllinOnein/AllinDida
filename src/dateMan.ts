@@ -301,17 +301,29 @@ export class DateMan {
 					return true;
 				}
 				if (editedDate) {
+					if (!cachedDate) {
+						return true;
+					}
 					let bChanged = false;
-					if (editedDate.hasATime) {
-						bChanged = this.areDatesDifferent(editedDate.isoDate ?? '', cachedDate!.isoDate ?? '');
+					// Only date fields that the markdown line can carry a time for
+					// should compare hasATime. `completedTime` is always written as
+					// a date-only ✅ component, while TickTick stores it with a time;
+					// treating that difference as a change would loop forever.
+					const canCarryTime = thisKey === 'dueDate' || thisKey === 'startDate' || thisKey === 'scheduled_date';
+					if (canCarryTime && !!editedDate.hasATime !== !!cachedDate.hasATime) {
+						// Adding or removing the time (all-day <-> timed) is a real
+						// change even when the calendar date stays the same.
+						bChanged = true;
+					} else if (editedDate.hasATime) {
+						bChanged = this.areDatesDifferent(editedDate.isoDate ?? '', cachedDate.isoDate ?? '');
 					} else {
-						bChanged = !(editedDate.date == cachedDate?.date);
+						bChanged = !(editedDate.date == cachedDate.date);
 					}
 					if (bChanged) {
 						log.debug('dateChanged', {
 							key: thisKey,
 							newDate: editedDate.isoDate,
-							oldDate: cachedDate!.isoDate
+							oldDate: cachedDate.isoDate
 						});
 						return true;
 					}
@@ -344,26 +356,59 @@ export class DateMan {
 	// roll back a day. Uses the standard Intl.DateTimeFormat offset trick
 	// since JS Date has no built-in IANA zone support.
 	zonedMidnightToUTC(dateString: string, timeZone: string): Date {
-		const naiveUTC = new Date(`${dateString}T00:00:00.000Z`);
+		const [year, month, day] = dateString.split('-').map(Number);
 		const dtf = new Intl.DateTimeFormat('en-US', {
 			timeZone,
 			hourCycle: 'h23',
 			year: 'numeric', month: '2-digit', day: '2-digit',
 			hour: '2-digit', minute: '2-digit', second: '2-digit'
 		});
-		const parts: Record<string, string> = {};
-		for (const part of dtf.formatToParts(naiveUTC)) {
-			parts[part.type] = part.value;
+		// Wall-clock time in `timeZone` (encoded as UTC ms) for a UTC instant.
+		const wallTimeAt = (utcMs: number): number => {
+			const parts: Record<string, string> = {};
+			for (const part of dtf.formatToParts(new Date(utcMs))) {
+				parts[part.type] = part.value;
+			}
+			// Some engines report midnight as hour "24".
+			const hour = Number(parts.hour) % 24;
+			return Date.UTC(
+				Number(parts.year), Number(parts.month) - 1, Number(parts.day),
+				hour, Number(parts.minute), Number(parts.second)
+			);
+		};
+		const offsetAt = (utcMs: number): number => wallTimeAt(utcMs) - utcMs;
+
+		const targetWall = Date.UTC(year, month - 1, day, 0, 0, 0);
+		const dayMs = 24 * 60 * 60 * 1000;
+		// Probe offsets on both sides of the target day. Evaluating a single
+		// offset at `targetWall` itself fails on DST-transition days because the
+		// offset at 00:00Z can differ from the offset at local midnight.
+		const candidateOffsets = new Set([
+			offsetAt(targetWall - dayMs),
+			offsetAt(targetWall),
+			offsetAt(targetWall + dayMs),
+		]);
+
+		let bestAfterMidnight: number | null = null;
+		let bestAfterDiff = Infinity;
+		for (const offset of candidateOffsets) {
+			const candidate = targetWall - offset;
+			const diff = wallTimeAt(candidate) - targetWall;
+			if (diff === 0) {
+				return new Date(candidate);
+			}
+			// A few zones start DST exactly at midnight, so local 00:00 never
+			// happens. Fall back to the first wall-clock time of that day
+			// (e.g. 01:00) instead of slipping to the previous day.
+			if (diff > 0 && diff < dayMs && diff < bestAfterDiff) {
+				bestAfterDiff = diff;
+				bestAfterMidnight = candidate;
+			}
 		}
-		// What UTC instant would produce these same wall-clock digits?
-		// The difference between that and naiveUTC is timeZone's offset
-		// at this instant (DST-aware, since we evaluated at naiveUTC).
-		const asIfUTC = Date.UTC(
-			Number(parts.year), Number(parts.month) - 1, Number(parts.day),
-			Number(parts.hour), Number(parts.minute), Number(parts.second)
-		);
-		const offsetMs = asIfUTC - naiveUTC.getTime();
-		return new Date(naiveUTC.getTime() - offsetMs);
+		if (bestAfterMidnight !== null) {
+			return new Date(bestAfterMidnight);
+		}
+		return new Date(targetWall - offsetAt(targetWall));
 	}
 
 	utcToLocal(utcDateString: string) {

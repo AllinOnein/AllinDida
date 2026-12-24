@@ -57,6 +57,7 @@ const zh: Record<keyof typeof en, string> = {
 	'task.createFailedApi': '在滴答清单中创建任务失败{status}：{message}',
 	'task.removedFromVault': '这些任务不会从库中删除。',
 	'task.recoveryFailed': '恢复失败：{message}',
+	'task.readFailed': '无法读取 {path}。已跳过该文件的已删除任务检查，因此不会从滴答清单中移除任何任务。',
 	'task.recoveredTo': '任务已恢复到 {path}',
 	'task.allRecovered': '所有任务均已恢复。',
 	'task.enterValidPath': '请输入有效的文件路径。',
@@ -74,6 +75,22 @@ const zh: Record<keyof typeof en, string> = {
 	'task.fileRecordRemoved': '已从数据库中移除 {count} 个不存在的文件记录。',
 	'task.circularDependency': '检测到父子任务关系出现循环，请在滴答清单中检查并修复父子关系。',
 	'task.movedElsewhereInTickTick': '任务 {title} 在滴答清单中被移动了，但它当前位于 {file}。这里视为有意为之，不做移动。',
+	'task.movedProject': '任务 {id} 已从 {from} 移动到 {to}',
+	'task.projectGroupFileMoved': '由于项目分组变化，任务 {id} 的文件已从 {from} 移动到 {to}',
+	'task.parentChanged': '任务 {id} 的父任务已从“{oldParent}”改为“{newParent}”',
+	'task.statusUpdated': '任务 {id} 状态已更新',
+	'task.updatedChanges': '任务 {id} 已更新：{changes}',
+	'task.change.content': '内容',
+	'task.change.status': '状态',
+	'task.change.dates': '日期',
+	'task.change.tags': '标签',
+	'task.change.project': '项目',
+	'task.change.priority': '优先级',
+	'task.change.parent': '父任务',
+	'task.change.items': '子任务项',
+	'task.change.notes': '笔记',
+	'task.change.repeat': '重复',
+	'task.change.reminders': '提醒',
 
 	// ---------------------------------------------------------------- 文件夹整理
 	'reorganize.starting': '正在将任务文件整理到文件夹…',
@@ -136,6 +153,8 @@ const zh: Record<keyof typeof en, string> = {
 	'modal.duplicateTasks.filePath': '文件路径',
 	'modal.duplicateTasks.cancelAbort': '取消并中止同步',
 	'modal.duplicateTasks.applyContinue': '应用并继续同步',
+	'modal.duplicateTasks.keepAtLeastOne': '每个任务至少需要保留一个实例。',
+	'modal.duplicateTasks.applyFailed': '无法应用重复任务处理：{message}',
 
 	// ---------------------------------------------------------------- 模态框：恢复已删除任务
 	'modal.recover.title': '恢复已删除的任务',
@@ -388,6 +407,7 @@ const zh: Record<keyof typeof en, string> = {
 	// ---------------------------------------------------------------- 设置：设备身份
 	'settings.device.name': '设备标识',
 	'settings.device.label': '名称',
+	'settings.device.idLabel': 'ID',
 	'settings.device.current': '当前设备',
 	'settings.device.currentDesc': '本设备的身份标识',
 	'settings.device.editLabel': '编辑设备名称',

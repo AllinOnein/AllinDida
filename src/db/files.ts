@@ -1,13 +1,16 @@
 import { db } from "./dexie";
 import type { LocalFile } from './schema';
 
-export async function upsertFile(path: string, defaultProjectId?: string) {
+export async function upsertFile(path: string, defaultProjectId?: string): Promise<void> {
 	const existing = await db.files.get(path);
-	await db.files.put({
+	// Only overwrite defaultProjectId when the caller supplies one, otherwise
+	// `upsertFile(path)` would wipe an existing project association.
+	const next: LocalFile = {
 		...existing,
 		path,
-		defaultProjectId
-	});
+		...(defaultProjectId !== undefined ? { defaultProjectId } : {})
+	};
+	await db.files.put(next);
 }
 
 export async function getFile(path: string): Promise<LocalFile | undefined> {

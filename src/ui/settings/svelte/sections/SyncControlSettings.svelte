@@ -4,7 +4,8 @@
 	import LimitSyncSection from './LimitSyncSection.svelte';
 	import AutoSyncIntervalSection from './AutoSyncIntervalSection.svelte';
 	import FullVaultSyncSection from './FullVaultSyncSection.svelte';
-	export let plugin;
+	import type TickTickSync from '@/main';
+	export let plugin: TickTickSync;
 
 	const sections = [
 		{ key: 'identity', component: DeviceIdentitySection },

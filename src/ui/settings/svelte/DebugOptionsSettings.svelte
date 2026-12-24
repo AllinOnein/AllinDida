@@ -2,8 +2,9 @@
 	import { getSettings, updateSettings } from '@/settings';
 	import type TickTickSync from '@/main';
 	import log from '@/utils/logger';
+	import type { LogLevelDesc } from 'loglevel';
 	import { onMount } from 'svelte';
-	import { LOG_LEVEL } from '@/ui/settings/svelte/constants.svelte.js';
+	import { LOG_LEVEL } from '@/ui/settings/svelte/constants';
 	import './SettingsStyles.css';
 	import { SyncJournalModal } from '@/modals/SyncJournalModal';
 	import { t } from '@/i18n';
@@ -101,8 +102,8 @@
 					bind:checked={debugMode}
 					on:change={async () => {
 							const logLevel = getSettings().logLevel;
-							const newLevel = debugMode ? logLevel : 'info';
-							updateSettings({ debugMode: debugMode , logLevel: newLevel});
+							const newLevel = (debugMode ? logLevel : 'info') as LogLevelDesc;
+							updateSettings({ debugMode: debugMode , logLevel: String(newLevel)});
 							log.setLevel(newLevel);
 							await plugin.saveSettings();
 					  }}
@@ -121,9 +122,10 @@
 				<select
 					value={getSettings().logLevel}
 					on:change={async (e) => {
-            updateSettings({ logLevel: e.target.value });
-            await plugin.saveSettings(true);
-            log.setLevel(e.target.value);
+            const level = (e.currentTarget as HTMLSelectElement).value as LogLevelDesc;
+            updateSettings({ logLevel: String(level) });
+            await plugin.saveSettings();
+            log.setLevel(level);
           }}>
 					{#each Object.entries(LOG_LEVEL) as [value, label]}
 						<option {value}>{label}</option>
@@ -173,7 +175,7 @@
 				max="7"
 				value={getSettings().journalRetentionDays}
 				on:change={async (e) => {
-					const val = Math.min(7, Math.max(1, parseInt(e.target.value, 10) || 3));
+					const val = Math.min(7, Math.max(1, parseInt((e.currentTarget as HTMLInputElement).value, 10) || 3));
 					updateSettings({ journalRetentionDays: val });
 					await plugin.saveSettings();
 				}}

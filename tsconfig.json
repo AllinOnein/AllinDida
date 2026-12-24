@@ -9,8 +9,7 @@
 	],
 	"exclude": [
 		"node_modules/*",
-		"src/test/**",
-		"src/**/*.svelte.js"
+		"src/test/**"
 	],
 	"compilerOptions": {
 		"verbatimModuleSyntax": true,

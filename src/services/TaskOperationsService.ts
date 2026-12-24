@@ -13,6 +13,7 @@ import { App, Notice, TFile } from 'obsidian';
 import type TickTickSync from '@/main';
 import type { ITask } from '@/api/types/Task';
 import { FileTaskQueries } from '@/repositories/FileTaskQueries';
+import { NewFileMap } from '@/services/NewFileMap';
 import { getSettings } from '@/settings';
 import log from '@/utils/logger';
 import { t } from '@/i18n';
@@ -33,9 +34,11 @@ export class TaskOperationsService {
 	 */
 	async closeTask(taskId: string): Promise<void> {
 		try {
-			const projectId = await this.plugin.taskRepository.closeTask(taskId);
-			if (!projectId) { throw new Error('Project ID not found'); }
-			await this.plugin.tickTickRestAPI?.CloseTask(taskId, projectId);
+			const task = await this.plugin.taskRepository.loadTaskById(taskId);
+			if (!task) { throw new Error('Task not found'); }
+			const success = await this.plugin.tickTickRestAPI?.CloseTask(taskId, task.projectId);
+			if (!success) { throw new Error('Failed to close task in TickTick'); }
+			await this.plugin.taskRepository.closeTask(taskId);
 			await this.plugin.saveSettings();
 			new Notice(t('task.closed', { taskId }));
 		} catch (error) {
@@ -49,9 +52,11 @@ export class TaskOperationsService {
 	 */
 	async reopenTask(taskId: string): Promise<void> {
 		try {
-			const projectId = await this.plugin.taskRepository.reopenTask(taskId);
-			if (!projectId) { throw new Error('Project ID not found'); }
-			await this.plugin.tickTickRestAPI?.OpenTask(taskId, projectId);
+			const task = await this.plugin.taskRepository.loadTaskById(taskId);
+			if (!task) { throw new Error('Task not found'); }
+			const success = await this.plugin.tickTickRestAPI?.OpenTask(taskId, task.projectId);
+			if (!success) { throw new Error('Failed to reopen task in TickTick'); }
+			await this.plugin.taskRepository.reopenTask(taskId);
 			await this.plugin.fileOperation.uncompleteTaskInTheFile(taskId);
 			await this.plugin.saveSettings();
 			new Notice(t('task.reopened', { taskId }));
@@ -126,6 +131,11 @@ export class TaskOperationsService {
 			}
 			const content = await this.app.vault.read(abstractFile);
 			const lines = content.split('\n');
+			// Build a file map so notes, task items and parent links are parsed
+			// from the file instead of relying on convertLineToTask(null, null),
+			// which used to crash on the missing fileMap and wipe notes.
+			const fileMap = new NewFileMap(this.app, this.plugin, abstractFile);
+			await fileMap.init(content);
 
 			for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
 				const lineText = lines[lineNumber];
@@ -142,17 +152,22 @@ export class TaskOperationsService {
 						savedTask.modifiedTime = this.plugin.dateMan?.formatDateToISO(new Date());
 
 						// Parse current line task
+						const taskRecord = fileMap.getTaskRecord(taskId);
 						const lineTask = await this.plugin.taskParser?.convertLineToTask(
 							lineText,
 							lineNumber,
 							filepath,
-							null, // fileMap
-							null  // taskRecord
+							fileMap,
+							taskRecord
 						);
+						if (!lineTask) continue;
 
-						// Merge saved data with line data
-						const merged = { ...savedTask, ...lineTask };
-						Object.assign(lineTask, merged);
+						// Keep fields that the markdown line cannot express when
+						// they are missing from the parsed line (e.g. time zone).
+						if (!lineTask.timeZone && savedTask.timeZone) {
+							lineTask.timeZone = savedTask.timeZone;
+						}
+						lineTask.modifiedTime = savedTask.modifiedTime;
 						// Reminders have no other in-line source here: carry them over
 						// from the last-known state so a force update can't wipe them.
 						this.plugin.taskParser?.preserveReminders(lineTask, savedTask);
@@ -160,10 +175,12 @@ export class TaskOperationsService {
 						this.plugin.taskParser?.preserveTickTickTag(lineTask, savedTask);
 
 						// Update in TickTick
-						const updatedTask = await this.plugin.tickTickRestAPI?.updateTask(lineTask) as ITask;
+						const updatedTask = await this.plugin.tickTickRestAPI?.updateTask(lineTask);
 
 						// Update in database
-						await this.plugin.taskRepository.upsertTask(updatedTask, undefined, Date.now());
+						if (updatedTask) {
+							await this.plugin.taskRepository.upsertTask(updatedTask, undefined, Date.now());
+						}
 					}
 				}
 			}

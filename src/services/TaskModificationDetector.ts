@@ -117,38 +117,65 @@ export class TaskModificationDetector {
 					return;
 				}
 
-				// Handle parent-child relationship
-				if (currentTask.parentId) {
-					const parentTask2 = await this.plugin.taskRepository.loadTaskById(currentTask.parentId);
-					if (parentTask2) {
-						this.plugin.taskParser.addChildToParent(parentTask2, currentTask.parentId);
-						const updatedParent = await this.plugin.tickTickRestAPI?.updateTask(parentTask2) as ITask;
-						await this.plugin.taskRepository.upsertTask(updatedParent, undefined, Date.now());
-					}
-				}
-
-				new Notice(t('task.created', { title: newTask.title, id: newTask.id }));
-
-				// If task was created as completed, close it in TickTick
-				if (currentTask.status != 0) {
-					await this.plugin.tickTickRestAPI?.CloseTask(newTask.id, newTask.projectId);
-					await this.plugin.taskRepository.closeTask(newTask.id);
-				}
-
 				// Preserve date holder (Obsidian-specific data)
 				newTask.dateHolder = currentTask.dateHolder;
 
-				// Update the markdown line with TickTick ID
+				// Write the TickTick id into the original file and persist the
+				// file association FIRST. If a secondary API call below (parent
+				// update, closing a completed task) fails, the task must still be
+				// known to live in this file; otherwise the next pull treats the
+				// remote task as new and writes a duplicate into the project's
+				// default file (e.g. Inbox.md).
 				await this.updateTaskLineInFile(newTask, lineTxt, editor, cursor, line, fileMap);
 
-				// Calculate hash for change detection
-				const taskRecord = fileMap.getTaskRecord(newTask.id);
-				const taskString = taskRecord.task;
-				const stringToHash = taskString + this.plugin.taskParser.getNoteString(taskRecord, newTask.id);
-				newTask.lineHash = (await this.plugin.taskParser?.getLineHash(stringToHash))!;
+				// Calculate hash for change detection. Never let a missing record
+				// abort saving the task-to-file mapping.
+				try {
+					const taskRecord = fileMap.getTaskRecord(newTask.id);
+					const taskString = taskRecord?.task ?? lineTxt;
+					const stringToHash = taskString +
+						(taskRecord ? this.plugin.taskParser.getNoteString(taskRecord, newTask.id) : '');
+					newTask.lineHash = (await this.plugin.taskParser?.getLineHash(stringToHash)) ?? '';
+				} catch (hashError) {
+					log.warn(`Could not compute line hash for new task ${newTask.id}:`, hashError);
+				}
 
-				// Save to database
+				// Save to database before secondary remote operations.
 				await this.plugin.taskRepository.upsertTask(newTask, fileMap.getFilePath());
+
+				new Notice(t('task.created', { title: newTask.title, id: newTask.id }));
+
+				// Handle parent-child relationship. A failure here must not undo
+				// the local task/file association saved above.
+				if (currentTask.parentId) {
+					try {
+						const parentTask2 = await this.plugin.taskRepository.loadTaskById(currentTask.parentId);
+						if (parentTask2) {
+							this.plugin.taskParser.addChildToParent(parentTask2, newTask.id);
+							const updatedParent = await this.plugin.tickTickRestAPI?.updateTask(parentTask2);
+							if (updatedParent) {
+								await this.plugin.taskRepository.upsertTask(updatedParent, undefined, Date.now());
+							}
+						}
+					} catch (parentError) {
+						log.warn(`Could not attach new task ${newTask.id} to parent ${currentTask.parentId}:`, parentError);
+					}
+				}
+
+				// If task was created as completed, close it in TickTick
+				if (currentTask.status != 0) {
+					try {
+						const closed = await this.plugin.tickTickRestAPI?.CloseTask(newTask.id, newTask.projectId);
+						if (closed) {
+							await this.plugin.taskRepository.closeTask(newTask.id);
+						} else {
+							log.warn(`Could not close newly created completed task ${newTask.id} in TickTick`);
+						}
+					} catch (closeError) {
+						log.warn(`Could not close newly created completed task ${newTask.id}:`, closeError);
+					}
+				}
+
 				await this.plugin.saveSettings();
 
 			} catch (error) {
@@ -408,13 +435,18 @@ export class TaskModificationDetector {
 			return false;
 		}
 
-		if (lineTask.content) {
-			return this.plugin.taskParser.areNotesChanged(lineTask.content, savedTask.content);
-		} else if (lineTask.desc) {
-			return this.plugin.taskParser.areNotesChanged(lineTask.desc, savedTask.desc);
-		}
+		// Compare both note fields even when the edited task is empty, otherwise
+		// deleting the last note lines in Obsidian would never be detected.
+		const contentChanged = this.plugin.taskParser.areNotesChanged(
+			lineTask.content ?? '',
+			savedTask.content ?? ''
+		);
+		if (contentChanged) return true;
 
-		return false;
+		return this.plugin.taskParser.areNotesChanged(
+			lineTask.desc ?? '',
+			savedTask.desc ?? ''
+		);
 	}
 
 	/**
@@ -429,6 +461,8 @@ export class TaskModificationDetector {
 		newHash: string
 	): Promise<boolean> {
 		let modified = false;
+		let apiFailed = false;
+		let statusApplied = false;
 
 		// Preserve timezone
 		lineTask.timeZone = savedTask.timeZone;
@@ -462,8 +496,12 @@ export class TaskModificationDetector {
 
 		// Handle status change (complete/incomplete)
 		if (modifications.statusModified) {
-			await this.handleStatusChange(lineTask);
-			modified = true;
+			statusApplied = await this.handleStatusChange(lineTask);
+			if (statusApplied) {
+				modified = true;
+			} else {
+				apiFailed = true;
+			}
 		}
 
 		// Update task if any content changed
@@ -479,19 +517,31 @@ export class TaskModificationDetector {
 			if (!lineTask.repeatFlag && savedTask.repeatFlag) {
 				lineTask.repeatFlag = savedTask.repeatFlag;
 			}
-			const updatedTask = await this.plugin.tickTickRestAPI?.updateTask(lineTask) as ITask;
-			updatedTask.dateHolder = saveDateHolder;
-			updatedTask.lineHash = newHash;
+			const updatedTask = await this.plugin.tickTickRestAPI?.updateTask(lineTask);
+			if (updatedTask) {
+				updatedTask.dateHolder = saveDateHolder;
+				updatedTask.lineHash = newHash;
 
-			const targetPath: string | undefined = modifications.projectMoved ? filepath : undefined;
-			await this.plugin.taskRepository.upsertTask(updatedTask, targetPath, Date.now());
-			modified = true;
-
-			this.notifyUserOfChanges(taskId, modifications);
+				const targetPath: string | undefined = modifications.projectMoved ? filepath : undefined;
+				await this.plugin.taskRepository.upsertTask(updatedTask, targetPath, Date.now());
+				modified = true;
+				this.notifyUserOfChanges(taskId, modifications);
+			} else {
+				apiFailed = true;
+				log.warn('Task update failed; keeping local line hash to retry next scan', taskId);
+			}
+		} else if (modifications.statusModified && statusApplied && newHash) {
+			// closeTask/reopenTask updated the stored task without the new line
+			// hash; persist the hash so the next scan doesn't re-detect the change.
+			const latestTask = await this.plugin.taskRepository.loadTaskById(taskId);
+			if (latestTask) {
+				latestTask.lineHash = newHash;
+				await this.plugin.taskRepository.upsertTask(latestTask, undefined, Date.now());
+			}
 		}
 
 		// Update hash even if no API call was made
-		if (!modified && newHash !== savedTask.lineHash) {
+		if (!modified && !apiFailed && newHash !== savedTask.lineHash) {
 			lineTask.lineHash = newHash;
 			await this.plugin.taskRepository.upsertTask(lineTask, undefined, Date.now());
 		}
@@ -534,7 +584,7 @@ export class TaskModificationDetector {
 	private async handleProjectMove(newTask: ITask, oldTask: ITask, oldPath: string, newPath: string): Promise<void> {
 		await this.plugin.tickTickRestAPI?.moveTaskProject(newTask, oldTask.projectId, newTask.projectId);
 
-		const message = `Task ${newTask.id} moved from ${oldPath} to ${newPath}`;
+		const message = t('task.movedProject', { id: newTask.id, from: oldPath, to: newPath });
 		new Notice(message, 5000);
 		log.debug(message);
 	}
@@ -567,7 +617,7 @@ export class TaskModificationDetector {
 			);
 
 			if (newPath) {
-				const message = `Task ${task.id} file moved from ${oldPath} to ${newPath} due to project group change`;
+				const message = t('task.projectGroupFileMoved', { id: task.id, from: oldPath, to: newPath });
 				new Notice(message, 5000);
 				log.info(message);
 			}
@@ -586,7 +636,11 @@ export class TaskModificationDetector {
 		const oldParent = await this.plugin.taskRepository.loadTaskById(savedTask.parentId);
 		const newParent = await this.plugin.taskRepository.loadTaskById(lineTask.parentId);
 
-		const message = `Task ${taskId} parent changed from "${oldParent?.title || 'none'}" to "${newParent?.title || 'none'}"`;
+		const message = t('task.parentChanged', {
+			id: taskId,
+			oldParent: oldParent?.title || t('common.none'),
+			newParent: newParent?.title || t('common.none')
+		});
 		new Notice(message, 5000);
 		log.debug(message);
 	}
@@ -594,15 +648,24 @@ export class TaskModificationDetector {
 	/**
 	 * Handle task status change (complete/incomplete)
 	 */
-	private async handleStatusChange(lineTask: ITask): Promise<void> {
+	private async handleStatusChange(lineTask: ITask): Promise<boolean> {
 		if (lineTask.status != 0) {
-			await this.plugin.tickTickRestAPI?.CloseTask(lineTask.id, lineTask.projectId);
+			const closed = await this.plugin.tickTickRestAPI?.CloseTask(lineTask.id, lineTask.projectId);
+			if (!closed) {
+				log.warn(`Could not close task ${lineTask.id} in TickTick; leaving local state unchanged`);
+				return false;
+			}
 			await this.plugin.taskRepository.closeTask(lineTask.id);
 		} else {
-			await this.plugin.tickTickRestAPI?.OpenTask(lineTask.id, lineTask.projectId);
+			const reopened = await this.plugin.tickTickRestAPI?.OpenTask(lineTask.id, lineTask.projectId);
+			if (!reopened) {
+				log.warn(`Could not reopen task ${lineTask.id} in TickTick; leaving local state unchanged`);
+				return false;
+			}
 			await this.plugin.taskRepository.reopenTask(lineTask.id);
 		}
-		new Notice(`Task ${lineTask.id} status updated`);
+		new Notice(t('task.statusUpdated', { id: lineTask.id }));
+		return true;
 	}
 
 	/**
@@ -610,17 +673,19 @@ export class TaskModificationDetector {
 	 */
 	private notifyUserOfChanges(taskId: string, modifications: TaskModifications): void {
 		const changes: string[] = [];
-		if (modifications.titleModified) changes.push('content');
-		if (modifications.statusModified) changes.push('status');
-		if (modifications.datesModified) changes.push('dates');
-		if (modifications.tagsModified) changes.push('tags');
-		if (modifications.projectMoved) changes.push('project');
-		if (modifications.priorityModified) changes.push('priority');
-		if (modifications.parentIdModified) changes.push('parent');
-		if (modifications.taskItemsModified) changes.push('items');
-		if (modifications.notesModified) changes.push('notes');
+		if (modifications.titleModified) changes.push(t('task.change.content'));
+		if (modifications.statusModified) changes.push(t('task.change.status'));
+		if (modifications.datesModified) changes.push(t('task.change.dates'));
+		if (modifications.tagsModified) changes.push(t('task.change.tags'));
+		if (modifications.projectMoved) changes.push(t('task.change.project'));
+		if (modifications.priorityModified) changes.push(t('task.change.priority'));
+		if (modifications.parentIdModified) changes.push(t('task.change.parent'));
+		if (modifications.taskItemsModified) changes.push(t('task.change.items'));
+		if (modifications.notesModified) changes.push(t('task.change.notes'));
+		if (modifications.repeatFlagModified) changes.push(t('task.change.repeat'));
+		if (modifications.remindersModified) changes.push(t('task.change.reminders'));
 
-		const message = `Task ${taskId} updated: ${changes.join(', ')}`;
+		const message = t('task.updatedChanges', { id: taskId, changes: changes.join(', ') });
 		new Notice(message);
 		if (getSettings().debugMode) {
 			log.debug(message);
@@ -758,6 +823,9 @@ export class TaskModificationDetector {
 					? { line: endLine, ch: editor.getLine(endLine).length }
 					: { line: cursor.line, ch: lineTxt.length };
 				editor.replaceRange(decoratedText, from, to);
+				// Keep the in-memory map in sync with the editor so the caller's
+				// getTaskRecord()/getLineHash() sees the new task id and notes.
+				fileMap.replaceLines(taskLine, 1 + noteLineCount, decoratedText);
 			} else if (line !== null) {
 				fileMap.replaceLines(line, 1 + noteLineCount, decoratedText);
 				const file = this.app.vault.getAbstractFileByPath(fileMap.getFilePath());

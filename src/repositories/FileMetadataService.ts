@@ -4,7 +4,7 @@
  */
 
 import { db } from "@/db/dexie";
-import { getAllFiles, getFile, upsertFile, deleteFile } from "@/db/files";
+import { getAllFiles, getFile, upsertFile, deleteFile, updateFilePath as updateFilePathInDb } from "@/db/files";
 import type { ITask } from "@/api/types/Task";
 import log from "@/utils/logger";
 
@@ -231,12 +231,9 @@ export class FileMetadataService {
 				await db.tasks.update(lt.localId, { file: newPath });
 			}
 
-			// Update the file record
-			const file = await getFile(oldPath);
-			if (file) {
-				await deleteFile(oldPath);
-				await upsertFile(newPath, file.defaultProjectId);
-			}
+			// Update the file record while preserving metadata such as
+			// `managedByPlugin` (a user-managed file must stay user-managed).
+			await updateFilePathInDb(oldPath, newPath);
 		} catch (error) {
 			log.error(`Error updating file path from ${oldPath} to ${newPath}:`, error);
 			throw error;

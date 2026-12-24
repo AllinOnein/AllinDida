@@ -54,6 +54,7 @@ const en = {
 	'task.createFailedApi': 'Failed to create task in TickTick{status}: {message}',
 	'task.removedFromVault': 'Tasks will not be deleted from vault.',
 	'task.recoveryFailed': 'Recovery failed: {message}',
+	'task.readFailed': 'could not read {path}. Skipping the deleted-task check for it, so no tasks will be removed from TickTick.',
 	'task.recoveredTo': 'Task recovered to {path}',
 	'task.allRecovered': 'All tasks have been recovered.',
 	'task.enterValidPath': 'Please enter a valid file path.',
@@ -71,6 +72,22 @@ const en = {
 	'task.fileRecordRemoved': 'Removed {count} non-existent file(s) from the database.',
 	'task.circularDependency': 'A circular parent-child dependency was found. Please fix in TickTick by checking parent-child relationships.',
 	'task.movedElsewhereInTickTick': 'Task {title} was moved in TickTick, but is in {file}. Assuming that this is intentional and not moving it.',
+	'task.movedProject': 'Task {id} moved from {from} to {to}',
+	'task.projectGroupFileMoved': 'Task {id} file moved from {from} to {to} due to project group change',
+	'task.parentChanged': 'Task {id} parent changed from "{oldParent}" to "{newParent}"',
+	'task.statusUpdated': 'Task {id} status updated',
+	'task.updatedChanges': 'Task {id} updated: {changes}',
+	'task.change.content': 'content',
+	'task.change.status': 'status',
+	'task.change.dates': 'dates',
+	'task.change.tags': 'tags',
+	'task.change.project': 'project',
+	'task.change.priority': 'priority',
+	'task.change.parent': 'parent',
+	'task.change.items': 'items',
+	'task.change.notes': 'notes',
+	'task.change.repeat': 'repeat',
+	'task.change.reminders': 'reminders',
 
 	// ---------------------------------------------------------------- 文件夹整理
 	'reorganize.starting': 'Organizing task files into folders...',
@@ -133,6 +150,8 @@ const en = {
 	'modal.duplicateTasks.filePath': 'File path',
 	'modal.duplicateTasks.cancelAbort': 'Cancel & abort sync',
 	'modal.duplicateTasks.applyContinue': 'Apply & continue sync',
+	'modal.duplicateTasks.keepAtLeastOne': 'Keep at least one instance of each task.',
+	'modal.duplicateTasks.applyFailed': 'Could not apply duplicate resolution: {message}',
 
 	// ---------------------------------------------------------------- 模态框：恢复已删除任务
 	'modal.recover.title': 'Recover deleted tasks',
@@ -385,6 +404,7 @@ const en = {
 	// ---------------------------------------------------------------- 设置：设备身份
 	'settings.device.name': 'Device Identity',
 	'settings.device.label': 'Label',
+	'settings.device.idLabel': 'ID',
 	'settings.device.current': 'Current Device',
 	'settings.device.currentDesc': "This device's identity",
 	'settings.device.editLabel': 'Edit device label',

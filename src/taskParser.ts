@@ -86,7 +86,9 @@ const taskRegex = new RegExp(
 
 export const REGEX = {
 	//hopefully tighter find.
-	TickTick_TAG: new RegExp(`^[\\s]*[-] \\[[x ]\\] [\\s\\S]*${keywords.TickTick_TAG}[\\s\\S]*$`, 'i'),
+	// The boundary keeps tags like `#ticktick-archive` from being treated as
+	// the plugin's control tag.
+	TickTick_TAG: new RegExp(`^[\\s]*[-] \\[[x ]\\] [\\s\\S]*#ticktick(?![\\p{L}\\p{N}_/-])[\\s\\S]*$`, 'iu'),
 
 	TickTick_ID: /\[ticktick_id::\s*[\d\S]+\]/,
 	TickTick_ID_NUM: /\[ticktick_id::\s*(.*?)\s*\]/,
@@ -354,8 +356,6 @@ export class TaskParser {
 	}
 
 	addTagsToLine(resultLine: string, tags: string[]) {
-		//we're looking for the ticktick tag without the #
-		const regEx = new RegExp(keywords.TickTick_TAG.substring(1), 'i');
 		const tagSvc = this.plugin?.tagService;
 		// Snapshot the vault's tags once so we can decide whether a hyphenated
 		// tag's leading segment is an existing parent (hierarchy) or a literal
@@ -363,7 +363,8 @@ export class TaskParser {
 		const vaultTags = this.getVaultTags();
 		tags.forEach((tag: string) => {
 			//TickTick tag, if present, will be added at the end.
-			if (!tag.match(regEx)) {
+			// Match exactly so tags such as `ticktick-archive` are kept.
+			if (tag.trim().toLowerCase() !== 'ticktick') {
 				let display: string;
 				if (tagSvc) {
 					// Try hierarchical display (parent/child) first
@@ -411,8 +412,9 @@ export class TaskParser {
 		const needle = segments[0].trim().toLowerCase() + '/';
 
 		// Any vault tag that starts with "<seg>/" means <seg> is used as a parent.
+		// Obsidian's getTags() keys include the leading '#'; strip it before matching.
 		for (const key of Object.keys(vaultTags)) {
-			if (key.toLowerCase().startsWith(needle)) return true;
+			if (key.replace(/^#/, '').toLowerCase().startsWith(needle)) return true;
 		}
 		return false;
 	}
@@ -445,7 +447,7 @@ export class TaskParser {
 		const vaultTags = this.getVaultTags();
 		const needle = seg + '/';
 		for (const key of Object.keys(vaultTags)) {
-			if (key.toLowerCase().startsWith(needle)) return raw.replace(/-/g, '/');
+			if (key.replace(/^#/, '').toLowerCase().startsWith(needle)) return raw.replace(/-/g, '/');
 		}
 		return raw;
 	}
@@ -471,12 +473,16 @@ export class TaskParser {
 
 		if (inTaskRecord) {
 			taskRecord = inTaskRecord;
-		} else {
+		} else if (fileMap) {
 			if (TickTick_id) {
-				taskRecord = fileMap!.getTaskRecord(TickTick_id);
+				taskRecord = fileMap.getTaskRecord(TickTick_id);
 			} else {
-				taskRecord = await fileMap!.getTaskRecordByLine(lineNumber);
+				taskRecord = await fileMap.getTaskRecordByLine(lineNumber);
 			}
+		} else {
+			// Callers such as forceUpdateTasksInFile may not have a file map.
+			// Fall back to an empty record instead of dereferencing null.
+			taskRecord = { task: lineText, taskLines: [], parentId: '' };
 		}
 		let description = null;
 		let content = null;
@@ -734,15 +740,31 @@ export class TaskParser {
 		if (taskRecord.taskLines) {
 			let descriptionStrings = [...taskRecord.taskLines];
 
-			// Always strip matching opening/closing delimiter lines if present in the record,
-			// regardless of current settings. This enables conversion when user turns delimiter off.
+			// Strip matching opening/closing delimiter lines when the record
+			// actually carries a delimiter (flagged by NewFileMap) or the boundary
+			// lines equal the configured delimiter. Without that check two identical
+			// first/last note lines in no-delimiter mode were silently dropped.
 			if (descriptionStrings.length >= 2) {
 				const firstLine = descriptionStrings[0];
 				const lastLine = descriptionStrings[descriptionStrings.length - 1];
 				// Extract raw text for comparison (trim, but keep indentation logic in FileMap)
 				const firstText = firstLine.replace(/^\t*\s{2}/, '').trim();
 				const lastText = lastLine.replace(/^\t*\s{2}/, '').trim();
-				if (firstText.length > 0 && firstText === lastText) {
+				const configuredDelimiter = (getSettings().noteDelimiter ?? '').trim();
+				const matchesConfiguredDelimiter =
+					configuredDelimiter.length > 0 && firstText === configuredDelimiter;
+				// Legacy records (or records built by older code) have no flag; keep
+				// recognizing punctuation-only delimiters such as `---`/`:::` after
+				// the user turns the delimiter setting off.
+				const looksLikeLegacyDelimiter =
+					taskRecord.hasDelimiter === undefined &&
+					firstText.length > 0 &&
+					/^[^\p{L}\p{N}\s]+$/u.test(firstText);
+				if (
+					firstText.length > 0 &&
+					firstText === lastText &&
+					(taskRecord.hasDelimiter === true || matchesConfiguredDelimiter || looksLikeLegacyDelimiter)
+				) {
 					descriptionStrings = descriptionStrings.slice(1, -1);
 				}
 			}
@@ -1151,16 +1173,17 @@ export class TaskParser {
 	}
 
 	areItemsChanged(newItems: ITaskItem[], oldItems: ITaskItem[]) {
-		if (newItems?.length != oldItems?.length) {
+		const newList = newItems ?? [];
+		const oldList = oldItems ?? [];
+		if (newList.length != oldList.length) {
 			return true;
 		}
-		newItems.sort((a, b) => a.id.localeCompare(b.id));
-		oldItems.sort((a, b) => a.id.localeCompare(b.id));
-
-		for (let i = 0; i < newItems.length; i++) {
-			if ((newItems[i].id !== oldItems[i].id) ||
-				(newItems[i].status !== oldItems[i].status) ||
-				(newItems[i].title !== oldItems[i].title)) {
+		// Compare in order without mutating the caller's arrays: the task is
+		// updated from these same objects and item order is user-visible.
+		for (let i = 0; i < newList.length; i++) {
+			if ((newList[i].id !== oldList[i].id) ||
+				(newList[i].status !== oldList[i].status) ||
+				(newList[i].title !== oldList[i].title)) {
 				return true;  // Arrays are different
 			}
 		}

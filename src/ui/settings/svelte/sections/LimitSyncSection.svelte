@@ -3,12 +3,13 @@
 	import { createEventDispatcher } from 'svelte';
 	import { onMount } from 'svelte';
 	import { Notice } from 'obsidian';
-	import { TAGS_BEHAVIOR } from '@/ui/settings/svelte/constants.svelte.js';
+	import { TAGS_BEHAVIOR } from '@/ui/settings/svelte/constants';
 	import { settingsStore } from '@/ui/settings/settingsstore';
 	import { t } from '@/i18n';
+	import type TickTickSync from '@/main';
 
 	export let open = false;
-	export let plugin;
+	export let plugin: TickTickSync;
 
 	/**
 	 * 说明文字里有加粗标记，因此走 {@html}。项目名/标签是用户与滴答清单
@@ -56,13 +57,17 @@
 		settingsStore.update((s) => ({ ...s, SyncProject: value }));
 		selectedSyncProject = value;
 
-		const fileMetaData = await plugin.fileMetadataService?.getAllFileMetadata() ?? {};
-		const defaultProjectFileEntry = Object.values(fileMetaData).find(
-			(obj: any) => obj.defaultProjectId === value
-		);
-		if (!defaultProjectFileEntry) {
-			const noticeMsg = t('settings.limit.noDefaultFile', { project: myProjectsOptions?.[value] ?? '' });
-			new Notice(noticeMsg, 5000);
+		// Clearing the project filter is a valid "no project limit" state; only
+		// check for a default file when an actual project was selected.
+		if (value) {
+			const fileMetaData = await plugin.fileMetadataService?.getAllFileMetadata() ?? {};
+			const defaultProjectFileEntry = Object.values(fileMetaData).find(
+				(obj: any) => obj.defaultProjectId === value
+			);
+			if (!defaultProjectFileEntry) {
+				const noticeMsg = t('settings.limit.noDefaultFile', { project: myProjectsOptions?.[value] ?? '' });
+				new Notice(noticeMsg, 5000);
+			}
 		}
 		await plugin.saveSettings();
 	}
@@ -85,8 +90,8 @@
 
 	$: updateSyncExplanationData(myProjectsOptions);
 
-	function getMyProjectsOptions() {
-		return projects.reduce((obj, item) => {
+	function getMyProjectsOptions(): Record<string, string> {
+		return projects.reduce<Record<string, string>>((obj, item) => {
 			obj[item.id] = item.name;
 			return obj;
 		}, {});
@@ -128,7 +133,7 @@
 		<div class="setting-item-control">
 			<select
 				class="dropdown"
-				id="sync-project"
+				id="settings-sync-project"
 				bind:value={selectedSyncProject}
 				on:change={(e: Event) => {
 				handleSyncProjectChange((e.target as HTMLSelectElement).value);

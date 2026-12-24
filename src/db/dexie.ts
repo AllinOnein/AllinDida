@@ -98,7 +98,28 @@ class TickTickDB extends Dexie {
 
 export let db: TickTickDB;
 
-export async function initDB() {
+let initDBPromise: Promise<void> | null = null;
+
+/**
+ * Open the Dexie database and run one-time migrations.
+ *
+ * Safe to call repeatedly: callers such as `TickTickService.saveProjectsToCache`
+ * invoke this on every sync cycle, and re-running the migration used to read
+ * every task and bulk-put it back for no reason. Concurrent callers share the
+ * same in-flight promise; a failed attempt is cleared so it can be retried.
+ */
+export async function initDB(): Promise<void> {
+	if (initDBPromise) {
+		return initDBPromise;
+	}
+	initDBPromise = runInitDB().catch((error) => {
+		initDBPromise = null;
+		throw error;
+	});
+	return initDBPromise;
+}
+
+async function runInitDB(): Promise<void> {
 	if (!db) {
 		db = new TickTickDB(getSettings().vaultName);
 	}

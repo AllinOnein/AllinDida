@@ -99,10 +99,14 @@ export class CleanupDeletedTasksModal extends Modal {
 		this.titleEl.empty();
 		this.contentEl.empty();
 		super.onClose();
+		// Esc / close-button dismissal must still settle showModal().
+		this.resolvePromise?.([]);
 	}
 
 	public showModal(): Promise<string[]> {
-		this.open();
-		return new Promise((resolve) => (this.resolvePromise = resolve));
+		return new Promise<string[]>((resolve) => {
+			this.resolvePromise = resolve;
+			this.open();
+		});
 	}
 }

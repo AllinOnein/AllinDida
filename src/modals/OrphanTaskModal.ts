@@ -87,7 +87,9 @@ export class OrphanTaskModal extends Modal {
 	}
 
 	public showModal(): Promise<OrphanAction> {
-		this.open();
-		return new Promise((resolve) => (this.resolvePromise = resolve));
+		return new Promise(resolve => {
+			this.resolvePromise = resolve;
+			this.open();
+		});
 	}
 }

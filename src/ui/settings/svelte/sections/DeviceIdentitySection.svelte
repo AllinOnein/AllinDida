@@ -6,8 +6,9 @@
 	import { getCurrentDeviceInfo, setCurrentDeviceInfo } from '@/db/device';
 	import { db } from '@/db/dexie';
 	import log from 'loglevel';
+	import type TickTickSync from '@/main';
 
-	export let plugin;
+	export let plugin: TickTickSync;
 	export let open = false;
 
 	const dispatch = createEventDispatcher();
@@ -32,7 +33,6 @@
 
 	let isEditingLabel = false;
 	let editedLabel = currentDevice?.deviceLabel || '';
-	let currentDeviceLabel = currentDevice?.deviceLabel || 'Unknown';
 
 	function handleHeaderClick() {
 		dispatch('toggle');
@@ -53,28 +53,30 @@
 			return;
 		}
 
+		const device = currentDevice;
 		const trimmedLabel = editedLabel.trim();
 
 		const meta = await db.meta.get('sync');
 		if (meta) {
-			meta.deviceLabel = trimmedLabel;
-			await db.meta.put(meta);
+			await db.meta.update('sync', { deviceLabel: trimmedLabel });
 		}
 
 		setCurrentDeviceInfo({
-			deviceId: currentDevice.deviceId,
+			deviceId: device.deviceId,
 			deviceLabel: trimmedLabel
 		});
 
-		currentDevice = { ...currentDevice, deviceLabel: trimmedLabel };
-		currentDeviceLabel = trimmedLabel;
+		currentDevice = { ...device, deviceLabel: trimmedLabel };
 
 		const settings = getSettings();
-		const updatedDevices = settings.devices.map(d =>
-			d.deviceId === currentDevice.deviceId
-				? { deviceId: d.deviceId, deviceLabel: trimmedLabel }
-				: d
-		);
+		const hasCurrent = settings.devices.some(d => d.deviceId === device.deviceId);
+		const updatedDevices = hasCurrent
+			? settings.devices.map(d =>
+				d.deviceId === device.deviceId
+					? { deviceId: d.deviceId, deviceLabel: trimmedLabel }
+					: d
+			)
+			: [...settings.devices, { deviceId: device.deviceId, deviceLabel: trimmedLabel }];
 		updateSettings({ devices: updatedDevices });
 		await db.meta.update("sync", { devices: updatedDevices });
 		devices = updatedDevices;
@@ -149,7 +151,7 @@
 					{/if}
 				</div>
 				<div style="font-family: monospace; font-size: 0.9em; color: var(--text-muted);">
-					<strong>ID:</strong> {currentDevice?.deviceId || t('common.unknown')}
+					<strong>{t('settings.device.idLabel')}:</strong> {currentDevice?.deviceId || t('common.unknown')}
 				</div>
 			</div>
 		</div>
@@ -172,7 +174,7 @@
 					{#each devices as device}
 						<div style="padding: 0.5em; background: var(--background-secondary); border-radius: 4px;">
 							<div>
-								<strong>{device.deviceLabel}</strong>
+								<strong>{device.deviceLabel || t('common.unknown')}</strong>
 								{#if currentDevice && device.deviceId === currentDevice.deviceId}
 									<span style="color: var(--text-accent); font-size: 0.9em;">{t('settings.device.currentTag')}</span>
 								{/if}

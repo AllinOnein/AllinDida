@@ -71,7 +71,7 @@ export class LatestChangesModal extends Modal {
 	 * Called automatically by the Modal class when modal is closed.
 	 */
 	onClose() {
-		this.renderComponent.unload();
+		this.renderComponent?.unload();
 		this.titleEl.empty();
 		this.contentEl.empty();
 		super.onClose();
@@ -81,9 +81,9 @@ export class LatestChangesModal extends Modal {
 	}
 
 	public showModal(): Promise<boolean> {
-		this.open();
-		return new Promise(
-			(resolve) => (this.resolvePromise = resolve)
-		);
+		return new Promise<boolean>((resolve) => {
+			this.resolvePromise = resolve;
+			this.open();
+		});
 	}
 }

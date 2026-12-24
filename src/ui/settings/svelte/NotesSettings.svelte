@@ -1,10 +1,9 @@
 <script lang="ts">
-	import { getDefaultFolder, updateSettings } from '@/settings';
 	import type TickTickSync from '@/main';
+	import { settingsStore } from '@/ui/settings/settingsstore';
 	import './SettingsStyles.css';
 	import { onMount } from 'svelte';
 	import ResetTasksControl from '@/ui/settings/svelte/ResetTasksControl.svelte';
-	import { settingsStore } from '@/ui/settings/settingsstore';
 	import { t } from '@/i18n';
 
 	export let plugin: TickTickSync;
@@ -23,7 +22,6 @@
 	let delimiterOption: 'none' | 'custom' = 'none';
 	let customDelimiter: string = ''; // e.g., "---", "**", etc.
 	let previewExample = '';
-	let folderPath = $settingsStore.defaultFolderPath;
 
 	// Load current settings on mount
 	onMount(() => {

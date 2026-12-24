@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { App, TFile } from 'obsidian';
 import { VaultSyncCoordinator } from '@/services/VaultSyncCoordinator';
+import type TickTickSync from '@/main';
 import type { LocalTask } from '@/db/schema';
 import type { ITask } from '@/api/types/Task';
+import { db } from '@/db/dexie';
 
 // Mock Obsidian dependencies
 vi.mock('obsidian', () => ({
@@ -24,6 +27,12 @@ vi.mock('@/db/dexie', () => ({
 			where: vi.fn(),
 			toArray: vi.fn(),
 			update: vi.fn(),
+		},
+		files: {
+			toArray: vi.fn().mockResolvedValue([]),
+		},
+		projects: {
+			get: vi.fn(),
 		},
 		meta: {
 			update: vi.fn(),
@@ -287,6 +296,210 @@ describe('VaultSyncCoordinator', () => {
 
 			expect(result).toBe(true);
 			expect(coordinatorPrivates().plugin.fileMetadataService.getDeletionItems).toHaveBeenCalledWith(['deleted-1']);
+		});
+	});
+
+	describe('processFileGroups', () => {
+		it('removes moved task lines from the old file without touching deletions', async () => {
+			const file = Object.create(TFile.prototype);
+			const movedTask = { id: 'moved-1' } as ITask;
+			const deleteTasksFromSpecificFile = vi.fn();
+			const synchronizeToVault = vi.fn();
+			const privates = coordinator as unknown as {
+				app: { vault: { getAbstractFileByPath: (path: string) => unknown } };
+				plugin: { fileOperation: { deleteTasksFromSpecificFile: Mock; synchronizeToVault: Mock } };
+				processFileGroups(
+					groups: Map<string, unknown>,
+					proceedWithDeletions: boolean,
+					allTasks: LocalTask[],
+					dbUpdates: unknown[]
+				): Promise<void>;
+			};
+			privates.app = { vault: { getAbstractFileByPath: () => file } };
+			privates.plugin = {
+				fileOperation: { deleteTasksFromSpecificFile, synchronizeToVault },
+			};
+
+			const fileGroups = new Map<string, unknown>([
+				['Old.md', {
+					toAdd: [],
+					toUpdate: [],
+					toDelete: [],
+					toRemoveForMove: [movedTask],
+				}],
+			]);
+
+			await privates.processFileGroups(fileGroups, false, [], []);
+
+			expect(deleteTasksFromSpecificFile).toHaveBeenCalledWith(file, [movedTask], false);
+			expect(synchronizeToVault).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('syncVaultWithDatabase - keeping newly created tasks in their source file', () => {
+		const SOURCE = '1.Project/0Record/26迈成/2026-W52.md';
+		const INBOX = '2.修身/Tasks/Inbox.md';
+		const TASK_ID = '64b7f0a1c2d3e4f5a6b7c8d9';
+		const DEFAULT_PROJECT = 'default-project-id';
+
+		const dbMock = db as unknown as {
+			tasks: { toArray: Mock; update: Mock };
+			files: { toArray: Mock };
+			projects: { get: Mock };
+		};
+
+		function makeTFile(path: string): TFile {
+			const file = Object.create(TFile.prototype) as TFile;
+			Object.defineProperty(file, 'path', { value: path, writable: true });
+			return file;
+		}
+
+		function makeTask(overrides: Partial<ITask> = {}): ITask {
+			return {
+				id: TASK_ID,
+				projectId: DEFAULT_PROJECT,
+				title: '新建任务',
+				...overrides,
+			} as ITask;
+		}
+
+		function setup(options: {
+			contents?: Record<string, string>;
+			files?: Array<{ path: string; defaultProjectId?: string }>;
+			task: ITask;
+			fileName?: string;
+			updatedAt?: number;
+			lastVaultSync?: number;
+		}) {
+			const sourceFile = makeTFile(SOURCE);
+			const inboxFile = makeTFile(INBOX);
+			const contents = new Map<string, string>([
+				[SOURCE, options.contents?.[SOURCE] ?? `- [ ] 新建任务 #ticktick %%[ticktick_id:: ${TASK_ID}]%%`],
+				[INBOX, options.contents?.[INBOX] ?? ''],
+			]);
+			const vault = {
+				getMarkdownFiles: vi.fn(() => [sourceFile, inboxFile]),
+				cachedRead: vi.fn(async (file: TFile) => contents.get(file.path) ?? ''),
+				getAbstractFileByPath: vi.fn((path: string) => {
+					if (path === SOURCE) return sourceFile;
+					if (path === INBOX) return inboxFile;
+					return null;
+				}),
+				getName: vi.fn(() => 'TestVault'),
+			};
+			const app = { vault } as unknown as App;
+
+			const synchronizeToVault = vi.fn(async () => true);
+			const deleteTasksFromSpecificFile = vi.fn(async () => []);
+			const getFilepathForProjectId = vi.fn(async (projectId: string) =>
+				projectId === DEFAULT_PROJECT ? INBOX : undefined
+			);
+			const plugin = {
+				fileOperation: { synchronizeToVault, deleteTasksFromSpecificFile },
+				fileMetadataService: {
+					getFilepathForProjectId,
+					getDeletionItems: vi.fn(async () => []),
+				},
+				manifest: { name: 'AllinDida', version: '2.1.1' },
+			} as unknown as TickTickSync;
+
+			const localTask = makeLocalTask({
+				localId: `tt:${TASK_ID}`,
+				taskId: TASK_ID,
+				task: options.task,
+				file: options.fileName ?? '',
+				updatedAt: options.updatedAt ?? 2000,
+				lastVaultSync: options.lastVaultSync,
+			});
+
+			dbMock.tasks.toArray.mockResolvedValue([localTask]);
+			dbMock.tasks.update.mockResolvedValue(1);
+			dbMock.files.toArray.mockResolvedValue(options.files ?? [
+				{ path: SOURCE },
+				{ path: INBOX, defaultProjectId: DEFAULT_PROJECT },
+			]);
+
+			return {
+				coordinator: new VaultSyncCoordinator(app, plugin, undefined),
+				synchronizeToVault,
+				getFilepathForProjectId,
+				dbMock,
+			};
+		}
+
+		it('does not copy a task created in another file into Inbox.md when TickTick updates arrive', async () => {
+			const task = makeTask();
+			const { coordinator: c, synchronizeToVault } = setup({
+				task,
+				fileName: SOURCE,
+				updatedAt: 3000,
+				lastVaultSync: 1000,
+			});
+
+			await c.syncVaultWithDatabase();
+
+			expect(synchronizeToVault).toHaveBeenCalledWith(SOURCE, [task], true);
+			expect(synchronizeToVault).not.toHaveBeenCalledWith(INBOX, expect.anything(), expect.anything());
+		});
+
+		it('finds a task id in a project-associated vault file instead of writing it to Inbox.md', async () => {
+			const task = makeTask();
+			const { coordinator: c, synchronizeToVault, getFilepathForProjectId } = setup({
+				task,
+				fileName: '',
+				files: [
+					{ path: SOURCE, defaultProjectId: 'project-26' },
+					{ path: INBOX, defaultProjectId: DEFAULT_PROJECT },
+				],
+			});
+
+			await c.syncVaultWithDatabase();
+
+			expect(synchronizeToVault).toHaveBeenCalledWith(SOURCE, [task], false);
+			expect(synchronizeToVault).not.toHaveBeenCalledWith(INBOX, expect.anything(), expect.anything());
+			expect(getFilepathForProjectId).not.toHaveBeenCalledWith(DEFAULT_PROJECT);
+		});
+
+		it('uses the Obsidian source link when the task id has not reached disk yet', async () => {
+			const linkUrl = encodeURI(`obsidian://open?vault=TestVault&file=${SOURCE}`);
+			const task = makeTask({ title: `新建任务 [${SOURCE}](${linkUrl})` });
+			const { coordinator: c, synchronizeToVault } = setup({
+				task,
+				fileName: '',
+				contents: { [SOURCE]: '- [ ] 新建任务 #ticktick' },
+			});
+
+			await c.syncVaultWithDatabase();
+
+			expect(synchronizeToVault).toHaveBeenCalledWith(SOURCE, [task], false);
+			expect(synchronizeToVault).not.toHaveBeenCalledWith(INBOX, expect.anything(), expect.anything());
+		});
+
+		it('falls back to the project file when the task is not present anywhere in the vault', async () => {
+			const task = makeTask();
+			const { coordinator: c, synchronizeToVault } = setup({
+				task,
+				fileName: '',
+				contents: { [SOURCE]: '' },
+			});
+
+			await c.syncVaultWithDatabase();
+
+			expect(synchronizeToVault).toHaveBeenCalledWith(INBOX, [task], false);
+		});
+
+		it('ignores an Obsidian link pointing at a different vault', async () => {
+			const linkUrl = encodeURI(`obsidian://open?vault=OtherVault&file=${SOURCE}`);
+			const task = makeTask({ title: `新建任务 [${SOURCE}](${linkUrl})` });
+			const { coordinator: c, synchronizeToVault } = setup({
+				task,
+				fileName: '',
+				contents: { [SOURCE]: '' },
+			});
+
+			await c.syncVaultWithDatabase();
+
+			expect(synchronizeToVault).toHaveBeenCalledWith(INBOX, [task], false);
 		});
 	});
 });

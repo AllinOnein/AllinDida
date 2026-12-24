@@ -1,4 +1,4 @@
-import { App, Modal, Setting, TFile } from 'obsidian';
+import { App, Modal, Notice, Setting, TFile } from 'obsidian';
 import TickTickSync from '@/main';
 import log from '@/utils/logger';
 import type { ITask } from '@/api/types/Task';
@@ -84,17 +84,60 @@ export class FoundDuplicateTasksModal extends Modal {
             .addButton(btn => btn
                 .setButtonText(t('modal.duplicateTasks.cancelAbort'))
                 .onClick(() => {
+                    if (this.busy) return;
+                    this.result = false;
                     this.close();
-                    this.resolvePromise(false);
+                    this.settle(false);
                 }))
             .addButton(btn => btn
                 .setButtonText(t('modal.duplicateTasks.applyContinue'))
                 .setCta()
                 .onClick(async () => {
-                    await this.performDeletions();
-                    this.close();
-                    this.resolvePromise(true);
+                    if (this.busy) return;
+                    const validationError = this.validateSelections();
+                    if (validationError) {
+                        new Notice(validationError, 5000);
+                        return;
+                    }
+                    this.busy = true;
+                    let success = false;
+                    try {
+                        await this.performDeletions();
+                        success = true;
+                    } catch (error) {
+                        log.error('Failed to resolve duplicate tasks:', error);
+                        new Notice(t('modal.duplicateTasks.applyFailed', {
+                            message: error instanceof Error ? error.message : String(error)
+                        }), 8000);
+                    } finally {
+                        this.busy = false;
+                        this.result = success;
+                        this.close();
+                        this.settle(success);
+                    }
                 }));
+    }
+
+    /**
+     * Resolve duplicate instances by removing every selected line, so each
+     * task must keep at least one copy (otherwise it would be re-created on
+     * the next sync).
+     */
+    private validateSelections(): string | null {
+        const totalByTask = new Map<string, number>();
+        const keptByTask = new Map<string, number>();
+        for (const item of this.selections) {
+            totalByTask.set(item.taskId, (totalByTask.get(item.taskId) ?? 0) + 1);
+            if (!item.selected) {
+                keptByTask.set(item.taskId, (keptByTask.get(item.taskId) ?? 0) + 1);
+            }
+        }
+        for (const taskId of totalByTask.keys()) {
+            if ((keptByTask.get(taskId) ?? 0) === 0) {
+                return t('modal.duplicateTasks.keepAtLeastOne');
+            }
+        }
+        return null;
     }
 
     private renderTableRows() {
@@ -226,14 +269,35 @@ export class FoundDuplicateTasksModal extends Modal {
         }
     }
 
+    private result = false;
+    private busy = false;
+    private settled = false;
+
+    private settle(value: boolean) {
+        if (this.settled) return;
+        this.settled = true;
+        this.resolvePromise?.(value);
+    }
+
     onClose() {
+        this.titleEl.empty();
         this.contentEl.empty();
+        super.onClose();
+        // Esc / close-button dismissal must still settle showModal(). While a
+        // deletion batch is in progress, wait for it to finish so the caller
+        // doesn't resume syncing on half-applied changes.
+        if (!this.busy) {
+            this.settle(this.result);
+        }
     }
 
     public showModal(): Promise<boolean> {
-        this.open();
-        return new Promise(resolve => {
+        this.settled = false;
+        this.result = false;
+        this.busy = false;
+        return new Promise<boolean>(resolve => {
             this.resolvePromise = resolve;
+            this.open();
         });
     }
 }

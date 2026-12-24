@@ -6,9 +6,10 @@
 	import { get } from 'svelte/store';
 	import { Notice } from 'obsidian';
 	import { t } from '@/i18n';
+	import type TickTickSync from '@/main';
 
 	export let open = false;
-	export let plugin;
+	export let plugin: TickTickSync;
 
 	const dispatch = createEventDispatcher();
 

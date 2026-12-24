@@ -205,3 +205,28 @@ describe('isTagsChanged', () => {
 		)).toBe(false);
 	});
 });
+
+describe('areItemsChanged', () => {
+	it('detects item order changes without mutating either array', () => {
+		const oldItems = [
+			{ id: 'a', title: 'A', status: 0 },
+			{ id: 'b', title: 'B', status: 0 },
+		];
+		const newItems = [
+			{ id: 'b', title: 'B', status: 0 },
+			{ id: 'a', title: 'A', status: 0 },
+		];
+
+		expect(parser.areItemsChanged(newItems, oldItems)).toBe(true);
+		expect(newItems.map(i => i.id)).toEqual(['b', 'a']);
+		expect(oldItems.map(i => i.id)).toEqual(['a', 'b']);
+	});
+
+	it('returns false for identical item lists in the same order', () => {
+		const items = [
+			{ id: 'a', title: 'A', status: 0 },
+			{ id: 'b', title: 'B', status: 2 },
+		];
+		expect(parser.areItemsChanged([...items], [...items])).toBe(false);
+	});
+});

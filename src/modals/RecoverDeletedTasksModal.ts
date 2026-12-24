@@ -142,10 +142,14 @@ export class RecoverDeletedTasksModal extends Modal {
 		this.titleEl.empty();
 		this.contentEl.empty();
 		super.onClose();
+		// Esc / close-button dismissal must still settle showModal().
+		this.resolvePromise?.(false);
 	}
 
 	public showModal(): Promise<boolean> {
-		this.open();
-		return new Promise((resolve) => (this.resolvePromise = resolve));
+		return new Promise<boolean>((resolve) => {
+			this.resolvePromise = resolve;
+			this.open();
+		});
 	}
 }

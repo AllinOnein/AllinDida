@@ -4,9 +4,10 @@
 	import { getSettings, updateSettings } from '@/settings';
 	import { Notice } from 'obsidian';
 	import { t } from '@/i18n';
+	import type TickTickSync from '@/main';
 
 	export let open = false;
-	export let plugin;
+	export let plugin: TickTickSync;
 
 	let automaticSynchronizationInterval: number = getSettings().automaticSynchronizationInterval;
 	$: automaticSynchronizationIntervalString = automaticSynchronizationInterval.toString();

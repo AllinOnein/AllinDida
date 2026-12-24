@@ -12,7 +12,7 @@
 
 	let loginBusy = false;
 	// 两个服务商都是品牌名，不翻译；仅把 "Not Selected" 之类的状态文案交给 i18n。
-	const PROVIDER_OPTIONS = { 'ticktick.com': 'TickTick', 'dida365.com': 'Dida365' };
+	const PROVIDER_OPTIONS: Record<string, string> = { 'ticktick.com': 'TickTick', 'dida365.com': 'Dida365' };
 	let userLogin: string;
 	let userPassword: string;
 
@@ -23,15 +23,17 @@
 	let providerString: string = '';
 
 	async function saveLoginInfo(info: { inboxId: string | null; token: string | null }) {
+		const token = info.token ?? '';
+		const inboxId = info.inboxId ?? '';
 		const oldInboxId = $settingsStore.inboxID;
-		if (oldInboxId &&  oldInboxId.length > 0 && oldInboxId != info.inboxId) {
+		if (oldInboxId &&  oldInboxId.length > 0 && oldInboxId != inboxId) {
 			new Notice(t('login.differentUser'));
 		}
-		settingsStore.update(s => ({ ...s, token: info.token, inboxID: info.inboxId, checkPoint: 0 }));
-		updateSettings({ token: info.token, inboxID: info.inboxId, inboxName: 'Inbox', checkPoint: 0 });
+		settingsStore.update(s => ({ ...s, token, inboxID: inboxId, checkPoint: 0 }));
+		updateSettings({ token, inboxID: inboxId, inboxName: 'Inbox', checkPoint: 0 });
 		loggedIn = !!$settingsStore.token;
 
-		const api = getTick({ baseUrl: $settingsStore.baseURL, token: info.token, checkPoint: 0 });
+		const api = getTick({ baseUrl: $settingsStore.baseURL, token, checkPoint: 0 });
 		if (plugin.tickTickRestAPI && plugin.tickTickRestAPI.api) plugin.tickTickRestAPI.api = api;
 		if (plugin.service) plugin.service.api = api;
 
@@ -144,7 +146,8 @@
 			<select disabled={isWorking}
 					value={getSettings().baseURL}
 					on:change={async (e) => {
-					baseURL = e.target.value;
+					const select = e.currentTarget as HTMLSelectElement;
+					baseURL = select.value;
 					providerString = PROVIDER_OPTIONS[baseURL];
 					$settingsStore.baseURL = baseURL;
 					updateSettings({ baseURL });

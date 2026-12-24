@@ -2,7 +2,7 @@
 	import CollapsibleSection from '@/ui/settings/svelte/sections/CollapsibleSection.svelte';
 	import { createEventDispatcher, onMount } from 'svelte';
 	import { getDefaultFolder, getSettings, updateSettings } from '@/settings';
-	import { Setting, TFile } from 'obsidian';
+	import { Setting, TFile, Notice } from 'obsidian';
 	import { FolderSuggest } from '@/utils/FolderSuggester';
 	import { validateNewFolder } from '@/utils/FolderUtils';
 	import log from 'loglevel';
@@ -72,7 +72,7 @@
 							await plugin.app.vault.rename(file, newPath);
 						} catch (error) {
 							log.error(`File rename failed. ${error}`);
-							alert(t('file.renameFailed', { message: String(error) }));
+							new Notice(t('file.renameFailed', { message: String(error) }), 5000);
 						}
 					} else {
 						log.debug('default project file already at correct path', newPath);
@@ -115,8 +115,8 @@
 			});
 	}
 
-	function getMyProjectsOptions() {
-		return projects.reduce((obj, item) => {
+	function getMyProjectsOptions(): Record<string, string> {
+		return projects.reduce<Record<string, string>>((obj, item) => {
 			obj[item.id] = item.name;
 			return obj;
 		}, {});
@@ -197,7 +197,7 @@
 				}
 			} catch (error) {
 				log.error(`[moveFiles] File rename failed. ${error}`);
-				alert(t('file.renameFailed', { message: String(error) }));
+				new Notice(t('file.renameFailed', { message: String(error) }), 5000);
 			}
 		}
 		log.debug(`[moveFiles] Done moving ${filesToMove.length} files`);
@@ -294,7 +294,7 @@
 			<div class="setting-item-control">
 				<select
 					class="dropdown"
-					id="sync-project"
+					id="default-project"
 					bind:value={defaultProjectId}
 					on:change={(e: Event) => handleDefaultProjectChange((e.target as HTMLSelectElement).value)}
 				>
@@ -338,9 +338,9 @@
 	<!-- MODAL DIALOG: simple conditional rendering -->
 	{#if showUpdateWorldModal}
 		<div class="local-modal-backdrop" role="button" tabindex="0" on:click={closeModal} on:keydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); closeModal(); } }} aria-label={t('common.close')}></div>
-		<div class="local-modal-dialog">
+		<div class="local-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="defaults-move-modal-title">
 			<div class="local-modal-content">
-				<h2>{t('settings.defaults.updateWorldTitle')}</h2>
+				<h2 id="defaults-move-modal-title">{t('settings.defaults.updateWorldTitle')}</h2>
 				{#if filesToMove.length > 0}
 					<p>{@html t('settings.defaults.updateWorldBody', {
 						folder: `/<strong>${escapeForHtml(getDefaultFolder())}</strong>`

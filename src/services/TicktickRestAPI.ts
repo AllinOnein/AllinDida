@@ -213,17 +213,22 @@ export class TickTickRestAPI {
 				throw new Error(error);
 			}
 			// log.debug("update result: ", updateResult.id2error);
-			if (JSON.stringify((updateResult as { id2error: Record<string, unknown> }).id2error) === '{}') {
-				// log.debug('it is fine');
-				//because of the due date BS, we need it back.
-				const serverTask = await this.getTaskById(taskToUpdate.id, taskToUpdate.projectId);
-				if (serverTask) {
-					serverTask.dateHolder = saveDateHolder;
-					serverTask.lineHash = saveLineHash;
-					return serverTask;
-				}
+			if (!this.isBatchUpdateSuccess(updateResult)) {
+				const detail = JSON.stringify(
+					(updateResult as { id2error?: unknown }).id2error ?? this.api?.lastError
+				);
+				log.error('Error', 'Update Failed.', detail, taskToUpdate);
+				throw new Error('Error updating task: ' + detail);
 			}
-			// Return original input when update failed so callers don't save a corrupt empty object
+			//because of the due date BS, we need it back.
+			const serverTask = await this.getTaskById(taskToUpdate.id, taskToUpdate.projectId);
+			if (serverTask) {
+				serverTask.dateHolder = saveDateHolder;
+				serverTask.lineHash = saveLineHash;
+				return serverTask;
+			}
+			// Update succeeded but re-fetch failed: return the input with its
+			// local-only fields restored rather than dropping the task.
 			taskToUpdate.dateHolder = saveDateHolder;
 			taskToUpdate.lineHash = saveLineHash;
 			return taskToUpdate;
@@ -233,33 +238,53 @@ export class TickTickRestAPI {
 	}
 
 
-	async modifyTaskStatus(taskId: string, projectId: string, taskStatus: number) {
+	/**
+	 * Batch endpoints report per-task failures in `id2error`. A missing map or
+	 * an empty map means success; any entry means the update was rejected.
+	 */
+	private isBatchUpdateSuccess(result: unknown): boolean {
+		if (!result) {
+			return false;
+		}
+		if (typeof result !== 'object') {
+			return true;
+		}
+		const id2error = (result as { id2error?: unknown }).id2error;
+		if (id2error && typeof id2error === 'object') {
+			return Object.keys(id2error).length === 0;
+		}
+		return true;
+	}
+
+	async modifyTaskStatus(taskId: string, projectId: string, taskStatus: number): Promise<boolean> {
 		await this.initializeAPI();
 		try {
-			let task = await this.api?.getTask(taskId, projectId);
-			if (task) {
-				task.status = taskStatus;
-				const isSuccess = await this.api?.updateTask(task);
-				// log.debug(`Task ${taskId} is reopened`)
-				return (isSuccess);
-			} else {
+			const task = await this.api?.getTask(taskId, projectId);
+			if (!task) {
 				return false;
 			}
+			task.status = taskStatus;
+			const result = await this.api?.updateTask(task);
+			if (!this.isBatchUpdateSuccess(result)) {
+				log.error('Error modifying task status:', taskId, this.api?.lastError ?? result);
+				return false;
+			}
+			return true;
 		} catch (error) {
 			log.error('Error modifying task:', error);
-			return;
+			return false;
 		}
 	}
 
 
 	//open a task
-	async OpenTask(taskId: string, projectId: string) {
+	async OpenTask(taskId: string, projectId: string): Promise<boolean> {
 		await this.initializeAPI();
 		try {
-			void this.modifyTaskStatus(taskId, projectId, 0);
+			return await this.modifyTaskStatus(taskId, projectId, 0);
 		} catch (error) {
 			log.error('Error open a task:', error);
-			return;
+			return false;
 		}
 	}
 
@@ -267,11 +292,10 @@ export class TickTickRestAPI {
 	async CloseTask(taskId: string, projectId: string): Promise<boolean> {
 		await this.initializeAPI();
 		try {
-			const result = await this.modifyTaskStatus(taskId, projectId, 2);
-			return Boolean(result);
+			return await this.modifyTaskStatus(taskId, projectId, 2);
 		} catch (error) {
 			log.error('Error closing task:', error);
-			throw error; // Throw an error so that the caller can catch and handle it
+			return false;
 		}
 	}
 

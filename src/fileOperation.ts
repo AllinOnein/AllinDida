@@ -126,7 +126,8 @@ export class FileOperation {
 			const line = lines[i];
 			if (this.plugin.taskParser?.hasTickTickId(line) && this.plugin.taskParser?.hasTickTickTag(line)) {
 				if (this.plugin.taskParser?.hasTickTickLink(line)) {
-					return;
+					// This line already has a link; keep processing the rest of the file.
+					continue;
 				}
 				const taskID = this.plugin.taskParser?.getTickTickId(line) ?? '';
 				const taskObject = await this.plugin.taskRepository.loadTaskById(taskID);
@@ -293,20 +294,26 @@ export class FileOperation {
 				if (!(currentFile instanceof TFile)) { continue; }
 				try {
 					const content = await this.readFileContent(currentFile);
-					for (let taskListKey in taskList) {
-						// Only consider task ids that appear in the exact TickTick metadata pattern
-						// %%[ticktick_id:: <hex>]%% where <hex> is 24 hex chars
-						const pattern = new RegExp(`%%\\[ticktick_id::\\s*${taskListKey}\\]%%`, 'i');
-						if (pattern.test(content)) {
-							if (taskIds[taskListKey]) {
-								if (!duplicates[taskListKey]) {
-									duplicates[taskListKey] = [taskIds[taskListKey]];
-								}
-								duplicates[taskListKey].push(file);
-							} else {
-								taskIds[taskListKey] = file;
+					// Scan each file once and collect the known task IDs in it, instead
+					// of testing one newly-built RegExp per (file, task) pair.
+					const wantedIds = new Map<string, string>();
+					for (const key in (taskList || {})) {
+						wantedIds.set(key.toLowerCase(), key);
+					}
+					const presentIds = new Set<string>();
+					const idPattern = /%%\[ticktick_id::\s*([a-f0-9]{24})\]%%/gi;
+					for (const match of content.matchAll(idPattern)) {
+						const foundKey = wantedIds.get(match[1].toLowerCase());
+						if (foundKey) presentIds.add(foundKey);
+					}
+					for (const taskListKey of presentIds) {
+						if (taskIds[taskListKey]) {
+							if (!duplicates[taskListKey]) {
+								duplicates[taskListKey] = [taskIds[taskListKey]];
 							}
-
+							duplicates[taskListKey].push(file);
+						} else {
+							taskIds[taskListKey] = file;
 						}
 					}
 				} catch {
@@ -355,7 +362,6 @@ export class FileOperation {
 		} else {
 			log.warn(`No changes made to file ${filePath.path} during deletion attempt. Could not find tasks in file.`);
 		}
-		this.plugin.lastLines.set(filePath.path, newContent.length);
 		return deletedIds;
 	}
 
@@ -498,8 +504,6 @@ export class FileOperation {
 		log.debug('Processing File: ', file.path);
 		const fileMap = new NewFileMap(this.app, this.plugin, file);
 		await fileMap.init();
-		let bTaskMove: boolean = false;
-
 
 		// log.debug('================');
 		// log.debug('Tasks: ', tasks);
@@ -507,6 +511,10 @@ export class FileOperation {
 		// log.debug('file: ', file);
 		// log.debug('================');
 		for (const task of tasks) {
+			// Per-task state: a moved task must not switch the update path for the
+			// tasks that follow it in the same file.
+			let bTaskMove = false;
+			let lineHash: string | undefined;
 			let numParentTabs = 0;
 			const parentID = task.parentId;
 			if (parentID) {
@@ -550,7 +558,9 @@ export class FileOperation {
 					//Only check for Project/Parent change if task is in cache.
 					if ((await this.plugin.taskParser?.isProjectIdChanged(vaultTask, task))) {
 						log.debug('Moving Task: ', task.id, task.title, ' from Project: ', vaultTask.projectId, ' to Project: ', task.projectId);
-						filePath = await this.handleTickTickStructureMove(task, vaultTask, lineText, fileMap);
+						const moved = await this.handleTickTickStructureMove(task, vaultTask, lineText, fileMap);
+						filePath = moved.filePath;
+						lineHash = moved.lineHash;
 						//because we need to update the OBS URL in TT and fix up the cache.
 						bTaskMove = true;
 
@@ -572,12 +582,15 @@ export class FileOperation {
 				}
 			}
 
-			// Calculate hash for change detection
-			//TODO:consider getting the taskRecord from getTaskPayload and be done....
-			let taskRecord = fileMap.getTaskRecord(task.id);
-			const taskString = taskRecord?.task ?? '';
-			const stringToHash = taskString + (taskRecord ? this.plugin.taskParser.getNoteString(taskRecord, task.id) : '');
-			let lineHash = await this.plugin.taskParser?.getLineHash(stringToHash);
+			// Calculate hash for change detection. Moved tasks were removed from
+			// this fileMap, so their hash was computed against the destination file.
+			if (!bTaskMove) {
+				let taskRecord = fileMap.getTaskRecord(task.id);
+				const taskString = taskRecord?.task ?? '';
+				const stringToHash = taskString + (taskRecord ? this.plugin.taskParser.getNoteString(taskRecord, task.id) : '');
+				const computed = await this.plugin.taskParser?.getLineHash(stringToHash);
+				lineHash = computed || '';
+			}
 			if (!lineHash) {
 				lineHash = '';
 			}
@@ -586,7 +599,7 @@ export class FileOperation {
 			const linkLoc = this.plugin.taskParser.getLinkLocation(filePath)
 			if (linkLoc.taskURL) {
 				task.title = task.title + ' ' + linkLoc.taskURL;
-			} else if (linkLoc.noteURL) {
+			} else if (linkLoc.noteURL && !bTaskMove) {
 				const taskPayLoad = this.plugin.taskParser.getTaskPayLoad(fileMap, task.id, linkLoc.noteURL);
 				task.content = taskPayLoad.content ? taskPayLoad.content : '';
 				task.desc = taskPayLoad.description ? taskPayLoad.description : '';
@@ -602,24 +615,27 @@ export class FileOperation {
 
 			if (!bUpdating) {
 				//we're updating the task to get the right OBS URL in there.
-				let addedTask = (await this.plugin.tickTickRestAPI?.updateTask(task))!;
-				addedTask.lineHash = lineHash;
-				await this.plugin.taskRepository.upsertTask(addedTask, file.path, Date.now());
+				const addedTask = await this.plugin.tickTickRestAPI?.updateTask(task);
+				if (addedTask) {
+					addedTask.lineHash = lineHash;
+					await this.plugin.taskRepository.upsertTask(addedTask, file.path, Date.now());
+				}
 			} else {
 				if (!bTaskMove) {
 					task.lineHash = lineHash;
 					await this.recordVaultSync(task, file, bLinePersisted);
 				} else {
 					task.lineHash = lineHash;
-					let addedTask = (await this.plugin.tickTickRestAPI?.updateTask(task))!;
-					await this.plugin.taskRepository.upsertTask(addedTask, filePath, Date.now());
+					const addedTask = await this.plugin.tickTickRestAPI?.updateTask(task);
+					if (addedTask) {
+						await this.plugin.taskRepository.upsertTask(addedTask, filePath, Date.now());
+					}
 				}
 
 			}
 		}
 
 		const resultLines = fileMap.getFileLines();
-		this.plugin.lastLines.set(file.path, resultLines.length);
 		return resultLines;
 	}
 
@@ -684,6 +700,12 @@ export class FileOperation {
 		log.debug('Adding Task: ', newTask.id, newTask.title, ' to new file: ', destFileMap.getFilePath());
 		destFileMap.addTask(newTask, lineText);
 		const newData = destFileMap.getFileLines();
+		// Hash the task as it now appears in the destination file so the next
+		// modification scan doesn't treat the move as a local edit.
+		const destRecord = destFileMap.getTaskRecord(newTask.id);
+		const destHashInput = (destRecord?.task ?? lineText) +
+			(destRecord ? this.plugin.taskParser.getNoteString(destRecord, newTask.id) : '');
+		const lineHash = (await this.plugin.taskParser?.getLineHash(destHashInput)) ?? '';
 		await this.app.vault.process(tFilePathForProject, (data) => {
 			data = newData;
 			return data;
@@ -711,7 +733,7 @@ export class FileOperation {
 		}
 
 		new Notice(message, 5000);
-		return filePathForNewProject;
+		return { filePath: filePathForNewProject, lineHash };
 
 	}
 

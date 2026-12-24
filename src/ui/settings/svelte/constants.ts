@@ -1,6 +1,4 @@
-// 注意：本文件是 .js（不是 .ts），Vite 的 tsconfig paths 别名对它不生效，
-// 因此这里必须用相对路径而不是 `@/i18n`。
-import { t } from '../../../i18n/index.ts';
+import { t } from '@/i18n';
 
 export const PROVIDER_OPTIONS = { 'ticktick.com': 'TickTick', 'dida365.com': 'Dida365' };
 export const TAGS_BEHAVIOR = { 1: 'AND', 2: 'OR' };

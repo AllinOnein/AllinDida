@@ -69,7 +69,7 @@ export class TaskDeletionHandler {
 		if (!currentFileValue) {
 			//Never infer deletions from a file we could not read: every task the DB
 			//places in it would be treated as deleted and removed from TickTick.
-			const message = `TickTickSync: could not read ${filepath}. Skipping the deleted-task check for it, so no tasks will be removed from TickTick.`;
+			const message = t('task.readFailed', { path: filepath });
 			log.error(message);
 			new Notice(message, 5000);
 			return;
@@ -101,7 +101,12 @@ export class TaskDeletionHandler {
 
 		// Get taskIds that should be in this file (from database)
 		const tasksInFile = await this.fileTaskQueries.getTasksInFile(filePath);
-		const dbTaskIds = tasksInFile.map(lt => lt.taskId).filter(id => !!id);
+		// Already-tombstoned tasks (e.g. deleted on TickTick) are handled by
+		// VaultSyncCoordinator's removal prompt, not as local deletions again.
+		const dbTaskIds = tasksInFile
+			.filter(lt => !lt.deleted && lt.task?.deleted !== 1)
+			.map(lt => lt.taskId)
+			.filter(id => !!id);
 
 		// Find tasks in DB but not in file
 		let missingTaskIds = dbTaskIds.filter(taskId =>
@@ -118,6 +123,12 @@ export class TaskDeletionHandler {
 
 				if (foundInAnotherFile) {
 					log.trace(`Task ${taskId} moved from ${filePath} to ${foundInAnotherFile}`);
+					// Update the stored file mapping so later passes don't keep
+					// treating the task as missing from its old file.
+					const movedTask = await this.plugin.taskRepository.loadTaskById(taskId);
+					if (movedTask) {
+						await this.plugin.taskRepository.upsertTask(movedTask, foundInAnotherFile, Date.now());
+					}
 				} else {
 					// Task not found anywhere in vault - it's actually deleted
 					actuallyDeleted.push(taskId);
@@ -164,6 +175,9 @@ export class TaskDeletionHandler {
 		const tasksInFile = await this.fileTaskQueries.getTasksInFile(filepath);
 
 		for (const localTask of tasksInFile) {
+			if (localTask.deleted || localTask.task.deleted === 1) {
+				continue;
+			}
 			const task = localTask.task;
 			if (!task.items || task.items.length === 0) {
 				continue;
@@ -236,14 +250,19 @@ export class TaskDeletionHandler {
 		for (const taskId of taskIds) {
 			try {
 				const projectId = await this.plugin.taskRepository?.getProjectIdForTask(taskId);
-
-				// Delete from TickTick
-				if (projectId) {
-					const response = await this.plugin.tickTickRestAPI?.deleteTask(taskId, projectId);
-					if (response) {
-						new Notice(t('task.deleted', { taskId }));
-					}
+				if (!projectId) {
+					log.warn(`Skipping deletion of ${taskId}: no project ID available`);
+					continue;
 				}
+
+				// Delete from TickTick; only tombstone locally after the remote
+				// delete succeeds so a failed API call can be retried.
+				const response = await this.plugin.tickTickRestAPI?.deleteTask(taskId, projectId);
+				if (!response) {
+					log.error(`Failed to delete task ${taskId} from TickTick; leaving it in the database for retry`);
+					continue;
+				}
+				new Notice(t('task.deleted', { taskId }));
 
 				// Mark as deleted in database (tombstone pattern)
 				await this.plugin.taskRepository.deleteTask(taskId);

@@ -50,11 +50,11 @@ describe('addTask payload reminders', () => {
 		expect(body.reminders).toHaveLength(2);
 		expect(body.reminders[0]).toEqual({
 			id: expect.stringMatching(/^[a-f0-9]{24}$/),
-			trigger: 'TRIGGER:PT30M',
+			trigger: 'TRIGGER:-PT30M',
 		});
 		expect(body.reminders[1]).toEqual({
 			id: expect.stringMatching(/^[a-f0-9]{24}$/),
-			trigger: 'TRIGGER:P1D',
+			trigger: 'TRIGGER:-PT1440M',
 		});
 		expect(body.reminders[0].id).not.toBe(body.reminders[1].id);
 	});
@@ -66,7 +66,7 @@ describe('addTask payload reminders', () => {
 		await tick.addTask(task);
 
 		const body = mock.mock.calls[0][3];
-		expect(body.reminder).toBe('TRIGGER:PT30M');
+		expect(body.reminder).toBe('TRIGGER:-PT30M');
 	});
 
 	it('sends an empty reminders array when there are none', async () => {
@@ -87,7 +87,7 @@ describe('addTask payload reminders', () => {
 		const body = mock.mock.calls[0][3];
 		expect(body.reminders).toEqual([{
 			id: expect.stringMatching(/^[a-f0-9]{24}$/),
-			trigger: 'TRIGGER:PT30M',
+			trigger: 'TRIGGER:-PT30M',
 		}]);
 		expect(body.reminders[0].id).not.toBe('r1');
 	});
@@ -126,7 +126,7 @@ describe('updateTask payload reminders', () => {
 		const payload = mock.mock.calls[0][3];
 		expect(payload.update[0].reminders).toEqual([
 			{ id: 'r1', trigger: 'TRIGGER:-PT35M' },
-			{ id: expect.stringMatching(/^[a-f0-9]{24}$/), trigger: 'TRIGGER:PT30M' },
+			{ id: expect.stringMatching(/^[a-f0-9]{24}$/), trigger: 'TRIGGER:-PT30M' },
 		]);
 	});
 

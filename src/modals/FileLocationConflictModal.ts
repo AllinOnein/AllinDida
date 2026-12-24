@@ -8,7 +8,7 @@ export class FileLocationConflictModal extends Modal {
 	expectedPath: string;
 	projectName: string;
 	targetExists: boolean;
-	result!: FileLocationConflictAction;
+	result: FileLocationConflictAction = 'skip';
 	onSubmit: (result: FileLocationConflictAction) => void;
 	resolvePromise!: (value: (PromiseLike<FileLocationConflictAction> | FileLocationConflictAction)) => void;
 
@@ -92,9 +92,9 @@ export class FileLocationConflictModal extends Modal {
 	}
 
 	public showModal(): Promise<FileLocationConflictAction> {
-		this.open();
-		return new Promise(
-			(resolve) => (this.resolvePromise = resolve)
-		);
+		return new Promise(resolve => {
+			this.resolvePromise = resolve;
+			this.open();
+		});
 	}
 }

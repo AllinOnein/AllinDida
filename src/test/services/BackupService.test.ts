@@ -240,6 +240,22 @@ describe('BackupService pruning', () => {
 		expect(mocks.trashFile).not.toHaveBeenCalled();
 	});
 
+	it('prunes root backups when the vault reports the root parent path as empty string', async () => {
+		mocks.settings.bkupFolder = '/';
+		mocks.getAbstractFileByPath.mockReturnValue(undefined);
+		mocks.getFiles.mockReturnValue([
+			fakeFile('ticktick-backup-20260101-000000.csv', ''),
+			fakeFile('ticktick-backup-20260102-000000.csv', ''),
+			fakeFile('ticktick-backup-20260103-000000.csv', ''),
+		]);
+		const service = new BackupService(makeApp(), makePlugin('data'));
+
+		await service.backupTickTickData();
+
+		expect(mocks.trashFile).toHaveBeenCalledOnce();
+		expect(mocks.trashFile.mock.calls[0][0].name).toBe('ticktick-backup-20260101-000000.csv');
+	});
+
 	it('always keeps at least one file even with a nonsensical retention', async () => {
 		mocks.settings.backupRetentionCount = 0;
 		mocks.getFiles.mockReturnValue([

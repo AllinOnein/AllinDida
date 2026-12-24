@@ -144,6 +144,8 @@ export class TaskDisplayProcessor {
 		// Case 1: Reading mode produces <a> tags with href
 		const anchors = el.querySelectorAll('a');
 		for (const a of Array.from(anchors)) {
+			// Ignore links belonging to nested task lines.
+			if (el.matches('li') && a.closest('li') !== el) continue;
 			if (a.classList.contains('tt-tickticklink')) continue;
 			const href = a.getAttribute('href') ?? '';
 			if (href.includes('//ticktick.com') || href.includes('//dida365.com')) {
@@ -161,7 +163,9 @@ export class TaskDisplayProcessor {
 
 		// Case 2: CM6 spans — use TreeWalker for guaranteed document-order traversal
 		// Find the last .cm-link before #ticktick
-		const ticktickTag = el.querySelector('.cm-tag-ticktick');
+		const ticktickTag = Array.from(el.querySelectorAll('.cm-tag-ticktick')).find(
+			tag => !el.matches('li') || tag.closest('li') === el
+		) as HTMLElement | undefined;
 		if (ticktickTag && !el.querySelector('.tt-tickticklink:not(a)')) {
 			let lastBefore: HTMLElement | null = null;
 			const walker = document.createTreeWalker(
@@ -181,7 +185,12 @@ export class TaskDisplayProcessor {
 				}
 			);
 			while (walker.nextNode()) {
-				lastBefore = walker.currentNode as HTMLElement;
+				const current = walker.currentNode as HTMLElement;
+				// Stop at the #ticktick tag: links after it are not the task link.
+				if (ticktickTag.compareDocumentPosition(current) & Node.DOCUMENT_POSITION_FOLLOWING) {
+					break;
+				}
+				lastBefore = current;
 			}
 			if (lastBefore) {
 				lastBefore.classList.add('tt-tickticklink');
@@ -191,6 +200,32 @@ export class TaskDisplayProcessor {
 
 	private isTickTickTask(el: HTMLElement): boolean {
 		if (!el.hasAttribute('data-task')) return false;
-		return el.textContent?.includes('#ticktick') ?? false;
+
+		// Reading-mode tag anchors: restrict to this list item's own line so
+		// a parent li containing a synced child task isn't mistaken for synced.
+		const tagAnchors = el.querySelectorAll('a.tag');
+		for (const tag of Array.from(tagAnchors)) {
+			if (el.matches('li') && tag.closest('li') !== el) continue;
+			if (tag.getAttribute('href') === '#ticktick') return true;
+		}
+
+		// CM6 token class is authoritative in editing mode.
+		const cmTags = el.querySelectorAll('.cm-tag-ticktick');
+		for (const tag of Array.from(cmTags)) {
+			if (el.matches('li') && tag.closest('li') !== el) continue;
+			return true;
+		}
+
+		// Fallback: inspect only this line's own text (skip nested lists) and
+		// require a tag boundary so `#ticktick-archive` doesn't match.
+		let ownText = '';
+		for (const child of Array.from(el.childNodes)) {
+			if (child.nodeType === Node.ELEMENT_NODE) {
+				const tagName = (child as Element).tagName;
+				if (tagName === 'UL' || tagName === 'OL') continue;
+			}
+			ownText += child.textContent ?? '';
+		}
+		return /(?:^|\s)#ticktick(?![\p{L}\p{N}_/-])/u.test(ownText);
 	}
 }

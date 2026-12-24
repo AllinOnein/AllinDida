@@ -8,7 +8,7 @@ import type { ITag } from './types/Tag';
 import { API_ENDPOINTS } from './utils/get-api-endpoints';
 import log from '@/utils/logger';
 import { getSettings, updateSettings } from '@/settings';
-import { normalizeTrigger } from '@/utils/ReminderConverter';
+import { toApiTrigger } from '@/utils/ReminderConverter';
 
 const _userAgent = window['navigator']['userAgent'];
 
@@ -483,9 +483,13 @@ export class Tick {
 			} else {
 				bIsAllDay = task.isAllDay;
 			}
-			// Canonical positive triggers (e.g. TRIGGER:PT30M, TRIGGER:P1D)
-			// for both the singular and plural reminder fields.
-			const triggers = (task.reminders || []).map(r => normalizeTrigger(r.trigger));
+			// TickTick's create/update API expects "before due" reminders as
+			// negative RFC 5545 triggers in minutes form (`TRIGGER:-PT30M`);
+			// positive relative triggers are rejected with a 500. `toApiTrigger`
+			// converts the plugin's canonical positive triggers and is idempotent
+			// for reminders already returned by TickTick.
+			const triggers = (task.reminders || []).map(r => toApiTrigger(r.trigger));
+			const fallbackReminder = task.reminder ? toApiTrigger(task.reminder) : null;
 			const thisTask = {
 				id: task.id ? task.id : ObjectID().toHexString(),
 				projectId: task.projectId ? task.projectId : this.inboxProperties.id,
@@ -505,7 +509,7 @@ export class Tick {
 				// reminder shape (same as batch/check). Generate reminder ids
 				// client-side, matching the TickTick/Dida web client. The singular
 				// `reminder` field must carry the first (or only) trigger.
-				reminder: triggers[0] || task.reminder || null,
+				reminder: triggers[0] || fallbackReminder || null,
 				reminders: triggers.map(t => ({ id: ObjectID().toHexString(), trigger: t })),
 				repeatFlag: task.repeatFlag ? task.repeatFlag : null as unknown as string,
 				priority: task.priority ? task.priority : 0,
@@ -556,6 +560,12 @@ export class Tick {
 			} else {
 				bIsAllDay = jsonOptions.isAllDay;
 			}
+			// batch/task uses the {id, trigger} object form returned by the web sync API.
+			// Existing reminders keep their TickTick id; new ones get a client-generated
+			// ObjectId, matching reminders created by the TickTick/Dida web client.
+			// Triggers are converted to the negative minutes form TickTick accepts on
+			// write: `toApiTrigger` is idempotent for server-returned triggers.
+			const reminderTriggers = (jsonOptions.reminders || []).map(r => toApiTrigger(r.trigger));
 			const thisTask = {
 				id: jsonOptions.id ? jsonOptions.id : ObjectID().toHexString(),
 				projectId: jsonOptions.projectId ? jsonOptions.projectId : this.inboxProperties.id,
@@ -574,14 +584,10 @@ export class Tick {
 				// Populated from the first trigger in the reminders array,
 				// matching the legacy create path. Without this, TickTick
 				// silently drops all reminders on update.
-				reminder: jsonOptions.reminders?.[0] ? normalizeTrigger(jsonOptions.reminders[0].trigger) : (jsonOptions.reminder || null),
-				// batch/task uses the {id, trigger} object form returned by the web sync API.
-				// Existing reminders keep their TickTick id; new ones get a client-generated
-				// ObjectId, matching reminders created by the TickTick/Dida web client.
-				// Triggers are normalized to the positive canonical form TickTick accepts.
-				reminders: (jsonOptions.reminders || []).map(r => ({
+				reminder: reminderTriggers[0] || (jsonOptions.reminder ? toApiTrigger(jsonOptions.reminder) : null),
+				reminders: (jsonOptions.reminders || []).map((r, index) => ({
 					id: r.id || ObjectID().toHexString(),
-					trigger: r.id ? r.trigger : normalizeTrigger(r.trigger),
+					trigger: reminderTriggers[index],
 				})),
 				repeatFlag: jsonOptions.repeatFlag ? jsonOptions.repeatFlag : null as unknown as string,
 				priority: jsonOptions.priority ? jsonOptions.priority : 0,

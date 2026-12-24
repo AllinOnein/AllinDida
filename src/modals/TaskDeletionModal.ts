@@ -9,7 +9,7 @@ export interface DeletionItem {
 
 export class TaskDeletionModal extends Modal {
 	items: DeletionItem[] = [];
-	result!: boolean;
+	result: boolean = false;
 	reason: string;
 	onSubmit: (result: boolean) => void;
 	resolvePromise!: (value: (PromiseLike<boolean> | boolean)) => void;
@@ -88,9 +88,9 @@ export class TaskDeletionModal extends Modal {
 	}
 
 	public showModal(): Promise<boolean> {
-		this.open();
-		return new Promise(
-			(resolve) => (this.resolvePromise = resolve)
-		);
+		return new Promise(resolve => {
+			this.resolvePromise = resolve;
+			this.open();
+		});
 	}
 }

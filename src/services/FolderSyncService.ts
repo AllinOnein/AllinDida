@@ -102,17 +102,19 @@ export class FolderSyncService {
 				current = current ? `${current}/${part}` : part;
 				const existing = this.app.vault.getAbstractFileByPath(current);
 
-			if (!existing) {
-				log.debug(`Creating folder: ${current}`);
-				try {
-					await this.createFolderCompat(current);
-				} catch (e) {
-					if (e instanceof Error && e.message.includes('Folder already exists')) {
-						return;
+				if (!existing) {
+					log.debug(`Creating folder: ${current}`);
+					try {
+						await this.createFolderCompat(current);
+					} catch (e) {
+						if (e instanceof Error && e.message.includes('Folder already exists')) {
+							// Race: the folder appeared between lookup and creation.
+							// Continue with the remaining nested segments.
+							continue;
+						}
+						throw e;
 					}
-					throw e;
-				}
-			} else if (existing instanceof TFile) {
+				} else if (existing instanceof TFile) {
 					log.error(`Cannot create folder ${current}: a file with this name already exists`);
 					throw new Error(`Path conflict: ${current} is a file, not a folder`);
 				}
@@ -288,7 +290,11 @@ export class FolderSyncService {
 					await this.repointTasks(filePath, expectedPath);
 					await deleteFile(filePath);
 				} else {
-					await this.moveFileToExpectedPath(filePath, expectedPath);
+					const moved = await this.moveFileToExpectedPath(filePath, expectedPath);
+					if (!moved) {
+						new Notice(t('file.renameFailed', { message: `${filePath} -> ${expectedPath}` }));
+						break;
+					}
 					await this.repointTasks(filePath, expectedPath);
 					await deleteFile(filePath);
 				}
@@ -314,11 +320,22 @@ export class FolderSyncService {
 			case 'delete-correct': {
 				if (targetExists) {
 					log.debug(`User chose to delete file at expected location ${expectedPath}`);
+					// Verify the misplaced source is still movable before destroying
+					// the correct file at the destination.
+					const misplacedSource = this.app.vault.getAbstractFileByPath(filePath);
+					if (!(misplacedSource instanceof TFile)) {
+						new Notice(t('file.renameFailed', { message: `${filePath} not found` }));
+						break;
+					}
 					const correctFile = this.app.vault.getAbstractFileByPath(expectedPath);
 					if (correctFile instanceof TFile) {
 						await this.app.fileManager.trashFile(correctFile);
 					}
-					await this.moveFileToExpectedPath(filePath, expectedPath);
+					const moved = await this.moveFileToExpectedPath(filePath, expectedPath);
+					if (!moved) {
+						new Notice(t('file.renameFailed', { message: `${filePath} -> ${expectedPath}` }));
+						break;
+					}
 					await this.repointTasks(filePath, expectedPath);
 					await deleteFile(filePath);
 					await upsertFile(expectedPath, project.id);
@@ -475,13 +492,21 @@ export class FolderSyncService {
 			// Get all project groups
 			const allGroups = await this.projectGroupRepo.getAllProjectGroups();
 
-			// Normalize folder path for comparison
-			const normalizedFolder = folderPath.toLowerCase().trim();
+			// Normalize folder path for comparison. Paths passed here are usually
+			// full parent folders like "TickTick/GroupA", while group names are
+			// only the folder's final segment under the base folder.
+			const trimSlashes = (p: string) => p.toLowerCase().trim().replace(/^\/+|\/+$/g, '');
+			const normalizedBase = trimSlashes(getDefaultFolder());
+			let normalizedFolder = trimSlashes(folderPath);
+			if (normalizedBase && (normalizedFolder === normalizedBase || normalizedFolder.startsWith(`${normalizedBase}/`))) {
+				normalizedFolder = normalizedFolder.slice(normalizedBase.length).replace(/^\/+/, '');
+			}
+			const lastSegment = normalizedFolder.split('/').filter(Boolean).pop() ?? normalizedFolder;
 
 			// Find matching group by name
 			for (const group of allGroups) {
 				const sanitizedGroupName = this.sanitizeFolderName(group.name).toLowerCase();
-				if (sanitizedGroupName === normalizedFolder) {
+				if (sanitizedGroupName === lastSegment || sanitizedGroupName === normalizedFolder) {
 					return group.id;
 				}
 			}

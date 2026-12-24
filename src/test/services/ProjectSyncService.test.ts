@@ -155,6 +155,43 @@ describe('ProjectSyncService.saveProjectsToCache', () => {
 		expect(updateFilePath).toHaveBeenCalledWith('Work.md', 'Work Stuff.md');
 	});
 
+	it('creates the target folder and renames the file when only the project group changes', async () => {
+		const { plugin, updateFilePath } = makePlugin();
+		const file = new TFile();
+		const rename = vi.fn(async () => {});
+		const ensureFolderExists = vi.fn(async () => {});
+		const folderSyncService = {
+			ensureFolderExists,
+			getFilePathForProject: vi.fn(async () => 'Group Two/Work.md'),
+		};
+		const svc = new ProjectSyncService(
+			{
+				vault: {
+					getAbstractFileByPath: (path: string) => (path === 'Work.md' ? file : null),
+					rename,
+				},
+			} as never,
+			plugin as never
+		);
+		svc.setFolderSyncService(folderSyncService as never);
+
+		projectsTable.set('proj-a', {
+			id: 'proj-a',
+			project: { id: 'proj-a', name: 'Work', groupId: 'group-1' } as IProject,
+		});
+		filesTable.set('Work.md', { path: 'Work.md', defaultProjectId: 'proj-a' });
+
+		await svc.checkProjectRename('proj-a', 'Work', {
+			id: 'proj-a',
+			name: 'Work',
+			groupId: 'group-2',
+		} as IProject);
+
+		expect(ensureFolderExists).toHaveBeenCalledWith('Group Two');
+		expect(rename).toHaveBeenCalledWith(file, 'Group Two/Work.md');
+		expect(updateFilePath).toHaveBeenCalledWith('Work.md', 'Group Two/Work.md');
+	});
+
 	it('re-creates a file entry for a cached project whose vault file is gone', async () => {
 		const { plugin } = makePlugin();
 		const svc = new ProjectSyncService(

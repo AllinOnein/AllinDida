@@ -18,6 +18,11 @@ export class VaultSyncCoordinator {
 	private app: App;
 	private plugin: TickTickSync;
 	private folderSyncService?: FolderSyncService;
+	/**
+	 * Lazy per-sync map of TickTick taskId -> vault file containing that id.
+	 * Rebuilt on each sync so it never goes stale between cycles.
+	 */
+	private vaultTaskFileCache: Map<string, string> | null = null;
 
 	constructor(app: App, plugin: TickTickSync, folderSyncService?: FolderSyncService) {
 		this.app = app;
@@ -30,6 +35,7 @@ export class VaultSyncCoordinator {
 	 * Groups tasks by file and performs additions, updates, and deletions
 	 */
 	async syncVaultWithDatabase(): Promise<void> {
+		this.vaultTaskFileCache = null;
 		const tasks = await db.tasks.toArray();
 		let syncTag = getSettings().SyncTag?.toLowerCase();
 		if (syncTag && syncTag.includes('/')) {
@@ -39,7 +45,8 @@ export class VaultSyncCoordinator {
 		const andOr = getSettings().tagAndOr;
 
 		// Group tasks by file
-		const fileGroups: Map<string, { toAdd: ITask[], toUpdate: ITask[], toDelete: ITask[] }> = new Map();
+		type FileGroup = { toAdd: ITask[], toUpdate: ITask[], toDelete: ITask[], toRemoveForMove: ITask[] };
+		const fileGroups: Map<string, FileGroup> = new Map();
 		const dbUpdates: { localId: string, changes: Partial<LocalTask> }[] = [];
 		const projectIdToFilepathCache: Map<string, string> = new Map();
 		const movedTaskIds: Set<string> = new Set();
@@ -76,7 +83,7 @@ export class VaultSyncCoordinator {
 			}
 
 			if (!fileGroups.has(targetFile)) {
-				fileGroups.set(targetFile, { toAdd: [], toUpdate: [], toDelete: [] });
+				fileGroups.set(targetFile, { toAdd: [], toUpdate: [], toDelete: [], toRemoveForMove: [] });
 			}
 			const group = fileGroups.get(targetFile)!;
 
@@ -90,14 +97,16 @@ export class VaultSyncCoordinator {
 					group.toAdd.push(task);
 					dbUpdates.push({ localId: lt.localId, changes: { file: targetFile, lastVaultSync: Date.now() } });
 				} else if (actionNeeded.action === 'move') {
-					// Task moved to a different file (project change)
+					// Task moved to a different file (project change). Remove its
+					// old line unconditionally; keep it out of the deletion-confirm
+					// list and out of the `{file: ""}` tombstone updates.
 					const oldFile = lt.file;
 					const taskId = (task.id || (task as { taskId?: string }).taskId) ?? '';
 					movedTaskIds.add(taskId);
 					if (!fileGroups.has(oldFile)) {
-						fileGroups.set(oldFile, { toAdd: [], toUpdate: [], toDelete: [] });
+						fileGroups.set(oldFile, { toAdd: [], toUpdate: [], toDelete: [], toRemoveForMove: [] });
 					}
-					fileGroups.get(oldFile)!.toDelete.push(task);
+					fileGroups.get(oldFile)!.toRemoveForMove.push(task);
 					group.toAdd.push(task);
 					dbUpdates.push({ localId: lt.localId, changes: { file: targetFile, lastVaultSync: Date.now() } });
 				} else if (actionNeeded.action === 'update') {
@@ -135,10 +144,12 @@ export class VaultSyncCoordinator {
 	 * Determine the target file for a task based on its project
 	 *
 	 * Priority:
-	 * 1. If task has default project ID, check if it exists in any unassociated vault files
-	 *    (handles multi-device sync where files arrive before DB is updated)
-	 * 2. File associated with the task's specific project (with folder structure if enabled)
-	 * 3. File associated with the default project
+	 * 1. If the task id already appears in a vault file, keep it in that file
+	 *    (covers interrupted local creation, DB resets and multi-device races)
+	 * 2. If the task carries an Obsidian link to an existing vault file, use it
+	 *    (covers the window where the file exists but hasn't received the id yet)
+	 * 3. File associated with the task's specific project (with folder structure if enabled)
+	 * 4. File associated with the default project
 	 */
 	private async determineTargetFile(
 		task: ITask,
@@ -146,15 +157,24 @@ export class VaultSyncCoordinator {
 	): Promise<string | undefined> {
 		const defaultProjectId = getSettings().defaultProjectId;
 
-		// Special handling for tasks with default project ID:
-		// Check if this task exists in a vault file that isn't yet in the DB
-		// This handles the case where files sync via external mechanism before DB updates
-		if (task.projectId === defaultProjectId) {
-			const fileWithTask = await this.findTaskInUnassociatedFiles(task.id);
+		// First check whether the task id already lives somewhere in the vault.
+		// This is the strongest signal of the task's real placement and avoids
+		// writing a duplicate into the project's default file (e.g. Inbox.md).
+		if (task.id) {
+			const fileWithTask = await this.findTaskInVaultFiles(task.id);
 			if (fileWithTask) {
-				log.debug(`Found task ${task.id} in unassociated file: ${fileWithTask}`);
+				log.debug(`Found task ${task.id} in existing vault file: ${fileWithTask}`);
 				return fileWithTask;
 			}
+		}
+
+		// Second fallback: tasks created by this plugin carry an Obsidian link to
+		// their source file in the title or notes. If that file exists, prefer it
+		// over the project default file even if its id hasn't reached disk yet.
+		const linkedFile = this.findSourceFileFromTaskLinks(task);
+		if (linkedFile) {
+			log.debug(`Using linked source file for task ${task.id}: ${linkedFile}`);
+			return linkedFile;
 		}
 
 		if (cache.has(task.projectId)) {
@@ -194,29 +214,88 @@ export class VaultSyncCoordinator {
 	}
 
 	/**
-	 * Search for a task in vault files that don't have a project association
-	 * This handles multi-device sync scenarios where files arrive before DB is updated
+	 * Scan all markdown files once per sync and map TickTick task ids to the
+	 * file that contains them. Includes files regardless of whether they have a
+	 * project association or even a DB file record.
 	 */
-	private async findTaskInUnassociatedFiles(taskId: string): Promise<string | undefined> {
-		const allFiles = await db.files.toArray();
-		const unassociatedFiles = allFiles.filter(f => !f.defaultProjectId);
-
-		for (const fileRecord of unassociatedFiles) {
-			const file = this.app.vault.getAbstractFileByPath(fileRecord.path);
-			if (file instanceof TFile) {
-				try {
-					const content = await this.app.vault.cachedRead(file);
-					// Check if this file contains the task ID in TickTick metadata format
-					const pattern = new RegExp(`%%\\[ticktick_id::\\s*${taskId}\\]%%`, 'i');
-					if (pattern.test(content)) {
-						return fileRecord.path;
+	private async buildVaultTaskFileCache(): Promise<Map<string, string>> {
+		if (this.vaultTaskFileCache) {
+			return this.vaultTaskFileCache;
+		}
+		const map = new Map<string, string>();
+		const vault = this.app?.vault;
+		if (!vault) {
+			this.vaultTaskFileCache = map;
+			return map;
+		}
+		const markdownFiles = vault.getMarkdownFiles?.() ?? [];
+		const idPattern = /%%\[ticktick_id::\s*([^\]]+?)\s*\]%%/gi;
+		for (const file of markdownFiles) {
+			try {
+				const content = await vault.cachedRead(file);
+				for (const match of content.matchAll(idPattern)) {
+					const id = match[1].trim().toLowerCase();
+					if (id && !map.has(id)) {
+						map.set(id, file.path);
 					}
-				} catch (error) {
-					log.warn(`Error reading file ${fileRecord.path}:`, error);
 				}
+			} catch (error) {
+				log.warn(`Error reading file ${file.path} while locating task:`, error);
 			}
 		}
+		this.vaultTaskFileCache = map;
+		return map;
+	}
 
+	/**
+	 * Find the vault file that already contains the given TickTick task id.
+	 */
+	private async findTaskInVaultFiles(taskId: string): Promise<string | undefined> {
+		if (!taskId) return undefined;
+		const map = await this.buildVaultTaskFileCache();
+		return map.get(taskId.trim().toLowerCase());
+	}
+
+	/**
+	 * Extract the source vault file from the Obsidian URL the plugin adds to a
+	 * task title/notes when linking is enabled. Only returns an existing file.
+	 */
+	private findSourceFileFromTaskLinks(task: ITask): string | undefined {
+		const vault = this.app?.vault;
+		if (!vault) return undefined;
+		const vaultName = vault.getName?.();
+		const candidates = [task.title, task.content, task.desc];
+		const urlPattern = /obsidian:\/\/open\?[^)\s]*/gi;
+
+		for (const text of candidates) {
+			if (!text) continue;
+			urlPattern.lastIndex = 0;
+			let match: RegExpExecArray | null;
+			// If a task has moved between files its title can accumulate links;
+			// the last one appended is the most recent source file.
+			let found: string | undefined;
+			while ((match = urlPattern.exec(text)) !== null) {
+				const url = match[0];
+				const fileParam = /[?&]file=([^&)]+)/i.exec(url);
+				if (!fileParam) continue;
+				const vaultParam = /[?&]vault=([^&)]+)/i.exec(url);
+				let filePath: string;
+				try {
+					filePath = decodeURIComponent(fileParam[1]).replace(/^\/+/, '');
+					if (vaultParam) {
+						const linkVaultName = decodeURIComponent(vaultParam[1]);
+						if (vaultName && linkVaultName !== vaultName) continue;
+					}
+				} catch {
+					continue;
+				}
+				const file = vault.getAbstractFileByPath(filePath);
+				if (file instanceof TFile) {
+					found = filePath;
+				}
+			}
+			if (found) return found;
+		}
 		return undefined;
 	}
 
@@ -261,7 +340,7 @@ export class VaultSyncCoordinator {
 	 * Confirm deletions with the user
 	 */
 	private async confirmDeletions(
-		fileGroups: Map<string, { toAdd: ITask[], toUpdate: ITask[], toDelete: ITask[] }>,
+		fileGroups: Map<string, { toAdd: ITask[], toUpdate: ITask[], toDelete: ITask[], toRemoveForMove?: ITask[] }>,
 		movedTaskIds: Set<string> = new Set()
 	): Promise<boolean> {
 		const tasksToConfirmDeletionIds: string[] = [];
@@ -298,13 +377,18 @@ export class VaultSyncCoordinator {
 	 * Process file groups - handle deletions, updates, and additions
 	 */
 	private async processFileGroups(
-		fileGroups: Map<string, { toAdd: ITask[], toUpdate: ITask[], toDelete: ITask[] }>,
+		fileGroups: Map<string, { toAdd: ITask[], toUpdate: ITask[], toDelete: ITask[], toRemoveForMove?: ITask[] }>,
 		proceedWithDeletions: boolean,
 		allTasks: LocalTask[],
 		dbUpdates: { localId: string, changes: Partial<LocalTask> }[]
 	): Promise<void> {
 		for (const [filePath, group] of fileGroups) {
 			const file = this.app.vault.getAbstractFileByPath(filePath);
+
+			// 0. Remove moved tasks' old lines regardless of deletion confirmation.
+			if (group.toRemoveForMove && group.toRemoveForMove.length > 0 && file instanceof TFile) {
+				await this.plugin.fileOperation?.deleteTasksFromSpecificFile(file, group.toRemoveForMove, false);
+			}
 
 			// 1. Handle Deletions
 			if (proceedWithDeletions && group.toDelete.length > 0) {

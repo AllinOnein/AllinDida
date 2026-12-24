@@ -113,8 +113,9 @@ export class TickTickService {
 		return null;
 	}
 
-	async synchronization(fullSync: boolean = false) {
+	async synchronization(fullSync: boolean = false): Promise<boolean> {
 		const startTime = performance.now();
+		let completed = false;
 		try {
 
 			log.debug(`TickTick scheduled synchronization task started at ${new Date().toLocaleString()}`);
@@ -156,12 +157,14 @@ export class TickTickService {
 				}
 			});
 			await this.syncFiles(false);
+			completed = true;
 		} catch (error) {
 			log.error('Error on synchronization: ', error);
 		} finally {
 			const endTime = performance.now();
 			log.debug(`TickTick scheduled synchronization task completed at ${new Date().toLocaleString()}, took ${(endTime - startTime).toFixed(2)} ms`);
 		}
+		return completed;
 	}
 
 	async ensureVaultFilesRegistered(): Promise<void> {
@@ -175,6 +178,14 @@ export class TickTickService {
 				await this.registerNewVaultFile(file, allProjects);
 			}
 		}
+	}
+
+	/**
+	 * Register a single new vault file (used by the vault create event).
+	 */
+	async registerVaultFile(file: TFile): Promise<void> {
+		const allProjects = await this.getProjects();
+		await this.registerNewVaultFile(file, allProjects);
 	}
 
 	/**
@@ -226,9 +237,14 @@ export class TickTickService {
 		if (projects) {
 			// Also get project groups
 			const groups = await this.api?.getProjectGroups();
-			if (groups && groups.length > 0) {
+			// Only clear/rebuild on a successful response. An empty array is a
+			// legitimate "no groups" state and must clear stale cached groups,
+			// while a failed API call also sets lastError and must be ignored.
+			if (Array.isArray(groups) && !this.api?.lastError) {
 				await db.projectGroups.clear();
-				await db.projectGroups.bulkPut(groups.map(g => ({ id: g.id, group: g })));
+				if (groups.length > 0) {
+					await db.projectGroups.bulkPut(groups.map(g => ({ id: g.id, group: g })));
+				}
 			}
 			// Also fetch tags and cache them
 			const tags = await this.api?.getTags();
@@ -293,10 +309,8 @@ export class TickTickService {
 					log.debug("group move ", groupChange)
 					const project = await getProjectById(groupChange.newProjectId!);
 					if (!project) {
-						log.error("No project found for ID: ", groupChange.newProjectId)
-						return false;
-					}
-					if (project) {
+						log.warn("No project found for ID: ", groupChange.newProjectId, "— skipping project group update");
+					} else {
 						project.groupId = groupChange.newGroupId
 						project.name = groupChange.newProjectName ?? ''
 						await this.plugin.tickTickRestAPI?.updateProject(project)
@@ -377,7 +391,7 @@ export class TickTickService {
 		const vault = this.plugin.app.vault;
 		const markdownFiles = vault.getMarkdownFiles();
 		const allProjects = await this.getProjects();
-		const dbFiles = await getAllFiles();
+		let dbFiles = await getAllFiles();
 
 		log.debug(`Checking database for ${markdownFiles.length} markdown files and ${dbFiles.length} DB entries.`);
 
@@ -390,9 +404,11 @@ export class TickTickService {
 			// 0. Fetch fresh project groups and verify file locations against projects/groups
 			{
 				const freshGroups = await this.api?.getProjectGroups();
-				if (freshGroups && freshGroups.length > 0) {
+				if (Array.isArray(freshGroups) && !this.api?.lastError) {
 					await db.projectGroups.clear();
-					await db.projectGroups.bulkPut(freshGroups.map(g => ({ id: g.id, group: g })));
+					if (freshGroups.length > 0) {
+						await db.projectGroups.bulkPut(freshGroups.map(g => ({ id: g.id, group: g })));
+					}
 					log.debug(`Cached ${freshGroups.length} project groups from API`);
 				}
 			}
@@ -430,6 +446,11 @@ export class TickTickService {
 					log.info(`[checkDB] Reorganized ${movedCount} file(s) to match project group structure`);
 				}
 			}
+
+			// Reload file records after step 0: moved files now live at their
+			// new paths, so the earlier snapshot would incorrectly report their
+			// old paths as non-existent DB entries.
+			dbFiles = await getAllFiles();
 
 			// 1. Handle files that were moved/renamed (have tasks but wrong path in DB)
 			for (const dbFile of dbFiles) {
@@ -469,6 +490,16 @@ export class TickTickService {
 			const metadatas = await this.plugin.fileMetadataService?.getAllFileMetadata();
 			if (!metadatas) return;
 
+			// Duplicate detection is a whole-DB check; run it once instead of
+			// rescanning the tasks table for every file.
+			const duplicateTasks = await this.plugin.fileTaskQueries.findDuplicateTasks();
+			if (duplicateTasks.size > 0) {
+				log.warn(
+					`Found ${duplicateTasks.size} duplicate task(s):`,
+					Array.from(duplicateTasks.entries()).map(([taskId, files]) => `${taskId} (${files.join(', ')})`)
+				);
+			}
+
 			for (const filepath in metadatas) {
 				const value = metadatas[filepath];
 				const obsidianURL = this.plugin.taskParser.getObsidianUrlFromFilepath(filepath);
@@ -486,11 +517,6 @@ export class TickTickService {
 				const dbTaskIds = value.TickTickTasks.map(t => t.taskId);
 				const physicalTaskIds = fileMap.getTasks();
 				log.debug(`[checkDB] File ${filepath}: dbTaskIds=${dbTaskIds.length}, physicalTaskIds=${physicalTaskIds.length}, allTaskIds=${Array.from(new Set([...dbTaskIds, ...physicalTaskIds])).length}`);
-				//NEW: Use FileTaskQueries for duplicate detection
-				const duplicates = await this.plugin.fileTaskQueries.findDuplicateTasks() as unknown as Array<{ taskId: string }>;
-				if (duplicates.length > 0) {
-					log.warn(`Found ${duplicates.length} duplicate tasks in ${filepath}:`, duplicates.map(d => d.taskId));
-				}
 				const allTaskIds = Array.from(new Set([...dbTaskIds, ...physicalTaskIds]));
 				for (const id of allTaskIds) allLocalIds.add(id);
 
@@ -688,10 +714,15 @@ export class TickTickService {
 				await doWithLock(LOCK_TASKS, async () => {
 					for (const t of tasksToResolve) {
 						try {
-							await this.plugin.tickTickRestAPI?.deleteTask(t.taskId, t.projectId);
+							const result = await this.plugin.tickTickRestAPI?.deleteTask(t.taskId, t.projectId);
+							if (!result) {
+								log.warn(`Failed to delete task ${t.taskId} from TickTick; keeping local copy`);
+								continue;
+							}
 							log.debug(`Deleted task ${t.taskId} from TickTick.`);
 						} catch (err) {
 							log.warn(`Failed to delete task ${t.taskId} from TickTick:`, err);
+							continue;
 						}
 						if (t.inFile && t.filepath) {
 							const file = this.plugin.app.vault.getAbstractFileByPath(t.filepath);
@@ -699,9 +730,9 @@ export class TickTickService {
 								await this.plugin.fileOperation?.deleteTasksFromSpecificFile(file, [{ id: t.taskId } as ITask], false);
 							}
 						}
-						if (t.filepath) {
-							await this.plugin.fileMetadataService?.removeTaskFromFile(t.filepath, t.taskId);
-						}
+						// Tombstone (and clear file mapping) so the orphan is not
+						// treated as a new task on the next sync.
+						await this.plugin.taskRepository.deleteTask(t.taskId);
 					}
 				});
 				new Notice(t('task.orphansDeleted', { count: tasksToResolve.length }));
@@ -732,7 +763,7 @@ export class TickTickService {
 							await this.plugin.fileOperation?.deleteTasksFromSpecificFile(file, taskIds.map(id => ({ id } as ITask)), false);
 						}
 						for (const taskId of taskIds) {
-							await this.plugin.fileMetadataService?.removeTaskFromFile(path, taskId);
+							await this.plugin.taskRepository.deleteTask(taskId);
 						}
 					}
 				});
@@ -778,13 +809,18 @@ export class TickTickService {
 			log.warn('No sync files found.');
 			return;
 		}
-		let newFilesToSync = filesToSync;
-		//If one project is to be synced, don't look at it's other files.
+		const applySyncProjectFilter = <T extends { defaultProjectId?: string }>(files: Record<string, T>): Record<string, T> => {
+			const syncProject = getSettings().SyncProject;
+			if (!syncProject) {
+				return files;
+			}
+			return Object.fromEntries(
+				Object.entries(files).filter(([, value]) => value.defaultProjectId === syncProject)
+			);
+		};
 
-		if (getSettings().SyncProject) {
-			newFilesToSync = Object.fromEntries(Object.entries(filesToSync).filter(([key, value]) =>
-				value.defaultProjectId === getSettings().SyncProject));
-		}
+		let newFilesToSync = applySyncProjectFilter(filesToSync);
+		//If one project is to be synced, don't look at it's other files.
 
 		//Check for duplicates before we do anything
 		try {
@@ -844,9 +880,12 @@ export class TickTickService {
 					return;
 				}
 
-				// Re-fetch metadata after deletions if user chose to proceed
-				newFilesToSync = await this.plugin.fileMetadataService?.getAllFileMetadata();
-				if (!newFilesToSync) return;
+				// Re-fetch metadata after deletions if user chose to proceed,
+				// re-applying the SyncProject filter so resolution can't widen
+				// the sync to all projects.
+				const refreshedFiles = await this.plugin.fileMetadataService?.getAllFileMetadata();
+				if (!refreshedFiles) return;
+				newFilesToSync = applySyncProjectFilter(refreshedFiles);
 			}
 
 		} catch (error) {

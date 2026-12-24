@@ -110,7 +110,22 @@ export class FolderMigrationService {
 					continue;
 				}
 
-				// Calculate where this file should be
+				// Calculate where this file should be. If the project/group cache
+				// can't resolve the group, getFolderPathForProject falls back to
+				// the base path; skip rather than pulling grouped files to root.
+				const projectEntry = await db.projects.get(fileRecord.defaultProjectId);
+				if (!projectEntry) {
+					log.warn(`Skipping ${fileRecord.path}: project ${fileRecord.defaultProjectId} not in cache`);
+					continue;
+				}
+				const groupId = projectEntry.project.groupId;
+				if (groupId) {
+					const groupEntry = await db.projectGroups.get(groupId);
+					if (!groupEntry) {
+						log.warn(`Skipping ${fileRecord.path}: project group ${groupId} not in cache`);
+						continue;
+					}
+				}
 				const newFolderPath = await this.folderSyncService.getFolderPathForProject(fileRecord.defaultProjectId);
 				
 				// Extract filename from current path
